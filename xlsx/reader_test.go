@@ -216,13 +216,16 @@ func TestRejectsEscapingTargets(t *testing.T) {
 
 func TestLimits(t *testing.T) {
 	far := oneSheet(`<row r="1"><c r="A1"><v>1</v></c><c r="XFD1"><v>2</v></c></row>`).bytes(t)
-	_, err := readAll(t, far, nil)
+	if got, err := readAll(t, far, nil); err != nil || len(got[0]) != 16384 {
+		t.Errorf("XFD1 within Excel's limit: got %v", err)
+	}
+	_, err := readAll(t, far, func(r *Reader) { r.MaxFields = 100 })
 	var ce *CellError
 	if !errors.Is(err, ErrTooManyFields) || !errors.As(err, &ce) || ce.Cell() != "XFD1" {
 		t.Errorf("far cell: got %v", err)
 	}
 	styledFar := oneSheet(`<row r="1"><c r="A1"><v>1</v></c><c r="XFD1" s="0"/></row>`).bytes(t)
-	if got, err := readAll(t, styledFar, nil); err != nil || len(got[0]) != 1 {
+	if got, err := readAll(t, styledFar, func(r *Reader) { r.MaxFields = 100 }); err != nil || len(got[0]) != 1 {
 		t.Errorf("styled empty far cell: got %d fields, %v", len(got[0]), err)
 	}
 
@@ -376,5 +379,54 @@ func TestCellErrorMessage(t *testing.T) {
 	_, err := readAll(t, oneSheet(`<row r="1"><c r="A1"><v>abc</v></c></row>`).bytes(t), nil)
 	if want := `xlsx: sheet "Sheet1", cell A1: malformed workbook: number "abc"`; err == nil || err.Error() != want {
 		t.Fatalf("got %q, want %q", err, want)
+	}
+}
+
+// Quirks found in workbooks from other tools, each read the way Excel does.
+
+func TestBackslashEntryNames(t *testing.T) {
+	files := oneSheet(`<row r="1"><c r="A1" t="s"><v>0</v></c></row>`, "hi").files()
+	build := func(extra string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for _, f := range files {
+			w, _ := zw.CreateHeader(&zip.FileHeader{Name: strings.ReplaceAll(f.name, "/", `\`), Method: zip.Deflate})
+			w.Write([]byte(f.body))
+		}
+		if extra != "" {
+			w, _ := zw.Create(extra) // same part as a backslash entry
+			w.Write([]byte("<x/>"))
+		}
+		zw.Close()
+		return buf.Bytes()
+	}
+	if got, err := readAll(t, build(""), nil); err != nil || got[0][0] != "hi" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := readAll(t, build("xl/sharedStrings.xml"), nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("slash and backslash duplicate: got %v, want ErrInvalid", err)
+	}
+}
+
+func TestContentTypeFromDefault(t *testing.T) {
+	b := oneSheet(`<row r="1"><c r="A1"><v>7</v></c></row>`)
+	b.override = func(name, body string) string {
+		if name != "[Content_Types].xml" {
+			return body
+		}
+		body = strings.Replace(body, `<Override PartName="/xl/workbook.xml" ContentType="`+ctWorkbook+`"/>`, "", 1)
+		return strings.Replace(body, `<Default Extension="xml" ContentType="application/xml"/>`,
+			`<Default Extension="xml" ContentType="`+ctWorkbook+`"/>`, 1)
+	}
+	if got, err := readAll(t, b.bytes(t), nil); err != nil || got[0][0] != "7" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestPaddedAndEmptyValues(t *testing.T) {
+	data := oneSheet(`<row r="1"><c r="A1" t="s"><v>1 </v></c><c r="B1" t="s"><v/></c><c r="C1"><v> 2.5 </v></c><c r="D1" t="b"><v> 1</v></c></row>`, "zero", "one").bytes(t)
+	got, err := readAll(t, data, nil)
+	if err != nil || !reflect.DeepEqual(got, [][]string{{"one", "", "2.5", "TRUE"}}) {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
