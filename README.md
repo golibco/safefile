@@ -1,6 +1,7 @@
 # safefile
 
-Safe file reading for Go, with the same API as the standard library.
+Safe CSV and Excel (.xlsx) reading for Go, with the same API as the standard
+library.
 
 A CSV file cannot run code while you parse it. It becomes dangerous when its
 contents reach something that *does* run them: a database, a spreadsheet, the
@@ -69,6 +70,8 @@ by default.
 - **Validation.** Per-column rules with a `validate` struct tag or a
   `Schema`: type, required, length, range, allowed values, pattern, email,
   custom checks. Control and bidi ("Trojan Source") characters are rejected.
+- **Excel too.** `xlsx` reads .xlsx workbooks with the same API as `csv`,
+  guarding against zip bombs, zip tricks, XML entity attacks and macros.
 - **Structs.** Decode rows into typed structs and encode them back.
 - **Safe export.** Cells a spreadsheet would run as a formula are escaped,
   including formulas hidden after `;` or another separator inside a cell.
@@ -101,6 +104,50 @@ Stream-level errors (size, row count, binary data, I/O) are sticky, so a
 caller that ignores one cannot then get `io.EOF` and treat a cut-off file as
 complete. Per-row errors (`*csv.ParseError`) leave the reader usable, as in
 `encoding/csv`.
+
+## Excel (.xlsx)
+
+The `xlsx` package has the same API as `csv`: swap the import.
+
+```go
+import "github.com/golibco/safefile/xlsx"
+
+var contacts []Contact // same struct and tags as for CSV
+err := xlsx.ReadFile("/srv/uploads", userFilename, &contacts)
+
+// Or row by row, from a chosen sheet:
+r := xlsx.NewReader(f)
+r.Sheet = "Contacts" // default: the first worksheet
+for {
+	rec, err := r.Read()
+	if err == io.EOF {
+		break
+	}
+	if err != nil {
+		return err // a *xlsx.CellError names the sheet and cell, e.g. B7
+	}
+	// use rec
+}
+```
+
+| Threat | What `xlsx` does |
+|---|---|
+| Zip bomb | `MaxUnzippedBytes` (256 MiB) counts bytes as they are decompressed; a size claimed in the zip is never trusted |
+| Ambiguous zip | Duplicate entries (compared case-insensitively, as Office does) are refused, so two tools cannot read different content |
+| Links out of the file | Every internal link must stay inside the package; external links are refused. Nothing is written to disk |
+| XML entity attacks (XXE, billion laughs) | DTDs are refused; `encoding/xml` never expands custom entities or fetches anything |
+| Macros | Macro-enabled workbooks (.xlsm, .xltm, .xlam, or any with a VBA project) are refused unless `AllowMacros` |
+| Formulas | Never evaluated: a formula cell reads as the value Excel saved |
+| Legacy and encrypted files | .xls, password-protected workbooks and .xlsb are refused with a clear error (`ErrLegacyFormat`, `ErrNotXLSX`) |
+| Sparse-sheet memory bombs | One cell at `XFD1048576` cannot create a huge row: `MaxFields` applies to the column of any non-empty cell |
+| Oversized input | `MaxBytes` (50 MiB), `MaxRecords`, `MaxFieldBytes` as in `csv` |
+
+Cells read as text the way Excel shows them in the General format: numbers
+with at most 15 significant digits, dates as `2006-01-02` or
+`2006-01-02 15:04:05` (from the cell's number format, in the 1900 or 1904
+date system), booleans as `TRUE`/`FALSE`, errors as `#N/A` and the like.
+Empty rows are skipped and trailing empty cells dropped; `FieldPos` gives the
+real row and column.
 
 ## Structs
 
@@ -210,13 +257,16 @@ for {
 
 ```
 safefile/          safefile.Open: os.Root-confined file opening
-├── csv/           the CSV API: Reader, Writer, Schema, Decoder, Encoder
+├── csv/           CSV: Reader, Writer, Schema, Decoder, Encoder
+├── xlsx/          Excel: Reader, Schema, Decoder
 └── internal/      shared building blocks, not importable from outside
     ├── limit/       byte and per-record limits
     ├── sniff/       binary detection, BOM handling
     ├── formula/     spreadsheet formula escaping
     ├── textcheck/   control and bidi character checks
-    └── fields/      struct tags, conversion, validate rules
+    ├── fields/      struct tags, conversion, validate rules
+    ├── schema/      column checks shared by csv and xlsx
+    └── decode/      struct decoding shared by csv and xlsx
 ```
 
-New formats (for example `xlsx/`) go next to `csv/` and reuse `internal/`.
+New formats go next to `csv/` and `xlsx/` and reuse `internal/`.
