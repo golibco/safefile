@@ -1,5 +1,10 @@
 # safefile
 
+[![CI](https://github.com/golibco/safefile/actions/workflows/ci.yml/badge.svg)](https://github.com/golibco/safefile/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/golibco/safefile.svg)](https://pkg.go.dev/github.com/golibco/safefile)
+[![Go Report Card](https://goreportcard.com/badge/github.com/golibco/safefile)](https://goreportcard.com/report/github.com/golibco/safefile)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Safe CSV and Excel (.xlsx) reading for Go, with the same API as the standard
 library. Limits, validation and file checks are on by default.
 
@@ -88,6 +93,11 @@ position: line and column for CSV, sheet and cell (`B7`) for Excel.
   `fmt.Sprintf`.
 - Escape values for where they go next: HTML, shell, logs.
 - Store uploads under names you generate, not names users choose.
+
+## Security
+
+Found a way around a protection? Please report it privately: see
+[SECURITY.md](SECURITY.md).
 
 ## License
 
