@@ -11,7 +11,7 @@ of import.
 ```go
 import (
 	"github.com/golibco/safefile"
-	"github.com/golibco/safefile/csv" // instead of "encoding/csv"
+	"github.com/golibco/safefile/csv"
 )
 
 f, err := safefile.Open("/srv/uploads", userFilename) // "../../etc/passwd" → error
