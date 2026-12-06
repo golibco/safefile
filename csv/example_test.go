@@ -72,7 +72,7 @@ func ExampleSchema() {
 	}
 	// Output:
 	// [Alice alice@example.com pro]
-	// parse error on line 3, column 21: csv: column plan: field is not an allowed value
+	// parse error on line 3, column 21: column plan: field is not an allowed value
 }
 
 func ExampleUnmarshal() {
@@ -97,7 +97,7 @@ func ExampleUnmarshal() {
 	// Output:
 	// Alice alice@example.com true
 	// Bob bob@example.com false
-	// parse error on line 2, column 9: csv: column email: field is not an email address
+	// parse error on line 2, column 9: column email: field is not an email address
 }
 
 func ExampleMarshal() {
