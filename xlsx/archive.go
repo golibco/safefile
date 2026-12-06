@@ -15,6 +15,12 @@ import (
 // to a few thousand.
 const maxParts = 10000
 
+// maxMetaPart caps each small part read whole: content types,
+// relationships, the workbook and styles. These are decoded into slices
+// that take several times their XML size, so they get their own cap. The
+// largest seen in real workbooks is a styles part of about 550 KiB.
+const maxMetaPart = 4 << 20
+
 var (
 	zipMagic = []byte("PK\x03\x04")
 	// oleMagic starts a Compound File: legacy .xls, and encrypted or
@@ -60,6 +66,20 @@ func openPackage(data []byte, maxUnzipped int64) (*pkg, error) {
 		p.parts[key] = f
 	}
 	return p, nil
+}
+
+// charge takes n bytes from the budget for memory a part's contents use
+// once decoded, beyond the bytes decompressed to read them.
+func (p *pkg) charge(n int64) error {
+	if p.budget < 0 {
+		return nil
+	}
+	if n > p.budget {
+		p.budget = 0
+		return ErrUnzippedTooLarge
+	}
+	p.budget -= n
+	return nil
 }
 
 func (p *pkg) has(name string) bool {
@@ -118,14 +138,20 @@ func (b *budgetReader) Close() error { return b.rc.Close() }
 // tricks are possible even in theory (encoding/xml does not expand custom
 // entities in any case).
 func (p *pkg) readXML(name string, v any) error {
+	if f, ok := p.parts[strings.ToLower(name)]; ok && f.UncompressedSize64 > maxMetaPart {
+		return fmt.Errorf("%w: %s is over %d MiB", ErrUnzippedTooLarge, name, maxMetaPart>>20)
+	}
 	rc, err := p.open(name)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(rc)
+	data, err := io.ReadAll(io.LimitReader(rc, maxMetaPart+1))
 	if err != nil {
 		return err
+	}
+	if len(data) > maxMetaPart {
+		return fmt.Errorf("%w: %s is over %d MiB", ErrUnzippedTooLarge, name, maxMetaPart>>20)
 	}
 	if err := noDTD(data); err != nil {
 		return err

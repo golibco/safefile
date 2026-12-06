@@ -157,10 +157,14 @@ func (sr *sheetReader) value(c *cellXML) (string, error) {
 			return "", nil // <v/>: no string
 		}
 		i, err := strconv.Atoi(v)
-		if err != nil || i < 0 || i >= len(sr.wb.shared) {
+		if err != nil {
 			return "", fmt.Errorf("%w: shared string %q", ErrInvalid, c.V)
 		}
-		return sr.wb.shared[i], nil
+		s, ok := sr.wb.shared.get(i)
+		if !ok {
+			return "", fmt.Errorf("%w: shared string %q", ErrInvalid, c.V)
+		}
+		return s, nil
 	case "inlineStr":
 		if c.Is == nil {
 			return "", nil

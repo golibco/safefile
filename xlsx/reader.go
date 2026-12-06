@@ -26,7 +26,9 @@
 //
 // The Reader adds, by default:
 //   - caps on input size and on decompressed size, enforced while reading,
-//     whatever the zip headers claim (zip bombs)
+//     whatever the zip headers claim (zip bombs); the decompressed cap also
+//     covers the memory the shared strings take, so a small file cannot
+//     make the Reader hold far more than MaxUnzippedBytes
 //   - rejection of duplicate zip entries, which different tools could read
 //     differently, and of links that point outside the package
 //   - rejection of DTDs, so no XML entity tricks
@@ -127,7 +129,8 @@ type Reader struct {
 	// memory, as a zip needs random access.
 	MaxBytes int64
 	// MaxUnzippedBytes caps the bytes decompressed from the file, across
-	// every part read.
+	// every part read, plus the memory the shared-string table takes. It
+	// bounds the Reader's memory use.
 	MaxUnzippedBytes int64
 	// MaxRecords caps the number of non-empty rows, header included.
 	MaxRecords int

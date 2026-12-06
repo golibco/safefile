@@ -98,7 +98,7 @@ type sheetInfo struct {
 type workbook struct {
 	pkg      *pkg
 	sheets   []sheetInfo // worksheets only, in workbook order
-	shared   []string
+	shared   *stringTable
 	styles   []dateKind // by cell style (xf) index
 	date1904 bool
 }
@@ -220,28 +220,94 @@ func loadWorkbook(p *pkg, allowMacros bool) (*workbook, error) {
 	return wb, nil
 }
 
-func readSharedStrings(p *pkg, part string) ([]string, error) {
+// stringOverhead is what one entry of the shared-string table costs in
+// memory beyond its text: a string header. It is charged to the
+// decompression budget, so a table of millions of empty strings, a few
+// bytes each in the file, cannot use far more memory than MaxUnzippedBytes.
+const stringOverhead = 16
+
+// stringTable holds shared strings in fixed-size chunks, so growing it
+// never copies the whole table.
+type stringTable struct {
+	chunks [][]string
+	n      int
+}
+
+const stringChunk = 1 << 16
+
+func (t *stringTable) add(s string) {
+	if t.n%stringChunk == 0 {
+		t.chunks = append(t.chunks, nil)
+	}
+	last := &t.chunks[len(t.chunks)-1]
+	*last = append(*last, s)
+	t.n++
+}
+
+func (t *stringTable) get(i int) (string, bool) {
+	if i < 0 || i >= t.n {
+		return "", false
+	}
+	return t.chunks[i/stringChunk][i%stringChunk], true
+}
+
+// readSharedStrings streams the shared-string table. Each <si> is the text
+// of its <t> elements, plain or in runs; phonetic hints (<rPh>) are left
+// out.
+func readSharedStrings(p *pkg, part string) (*stringTable, error) {
 	rc, err := p.open(part)
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
 	s := newDecoder(rc)
-	var out []string
+	table := &stringTable{}
+	var text strings.Builder
+	inSI, inT, inRPh := false, 0, 0
 	for {
-		t, err := s.token()
+		tok, err := s.token()
 		if err == io.EOF {
-			return out, nil
+			return table, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		if se, ok := t.(xml.StartElement); ok && se.Name.Local == "si" {
-			var rt richText
-			if err := s.decode(&rt, &se); err != nil {
-				return nil, err
+		switch e := tok.(type) {
+		case xml.StartElement:
+			switch e.Name.Local {
+			case "si":
+				inSI, inT, inRPh = true, 0, 0
+				text.Reset()
+			case "rPh":
+				inRPh++
+			case "t":
+				if inSI && inRPh == 0 {
+					inT++
+				}
 			}
-			out = append(out, rt.String())
+		case xml.EndElement:
+			switch e.Name.Local {
+			case "si":
+				if inSI {
+					if err := p.charge(int64(text.Len()) + stringOverhead); err != nil {
+						return nil, err
+					}
+					table.add(text.String())
+					inSI = false
+				}
+			case "rPh":
+				if inRPh > 0 {
+					inRPh--
+				}
+			case "t":
+				if inT > 0 {
+					inT--
+				}
+			}
+		case xml.CharData:
+			if inT > 0 {
+				text.Write(e)
+			}
 		}
 	}
 }
