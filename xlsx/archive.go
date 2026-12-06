@@ -44,12 +44,16 @@ func openPackage(data []byte, maxUnzipped int64) (*pkg, error) {
 	}
 	p := &pkg{parts: make(map[string]*zip.File, len(zr.File)), budget: maxUnzipped}
 	for _, f := range zr.File {
-		if strings.HasSuffix(f.Name, "/") {
+		// Some Windows tools write "xl\workbook.xml"; Excel reads it as
+		// "xl/workbook.xml". Nothing is extracted, so this only affects
+		// lookups, and duplicates are checked after it.
+		name := strings.ReplaceAll(f.Name, `\`, "/")
+		if strings.HasSuffix(name, "/") {
 			continue // directory entry
 		}
 		// Part names are case-insensitive. Two entries with the same name
 		// could be read differently by different tools, so refuse them.
-		key := strings.ToLower(strings.TrimPrefix(f.Name, "/"))
+		key := strings.ToLower(strings.TrimPrefix(name, "/"))
 		if _, dup := p.parts[key]; dup {
 			return nil, fmt.Errorf("%w: duplicate zip entry %q", ErrInvalid, f.Name)
 		}

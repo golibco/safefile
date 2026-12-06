@@ -28,8 +28,8 @@
 //   - rejection of macro-enabled workbooks (.xlsm) unless AllowMacros
 //   - rejection of legacy .xls, encrypted workbooks and .xlsb, with a clear
 //     error
-//   - caps on rows, columns and cell length; a lone cell at XFD1048576
-//     cannot make a huge row
+//   - caps on rows, columns and cell length; styled empty cells never
+//     widen a row
 //   - nothing is written to disk and formulas are never evaluated: a
 //     formula cell reads as the value Excel saved
 //
@@ -56,8 +56,8 @@ const (
 	DefaultMaxBytes         = 50 << 20  // 50 MiB of .xlsx file
 	DefaultMaxUnzippedBytes = 256 << 20 // 256 MiB once decompressed
 	DefaultMaxRecords       = 1_000_000
-	DefaultMaxFields        = 1_000
-	DefaultMaxFieldBytes    = 64 << 10 // 64 KiB
+	DefaultMaxFields        = maxExcelCols // 16,384: column XFD, Excel's own limit
+	DefaultMaxFieldBytes    = 64 << 10     // 64 KiB
 )
 
 // Errors. Use [errors.Is] to test for them.
@@ -126,7 +126,9 @@ type Reader struct {
 	MaxUnzippedBytes int64
 	// MaxRecords caps the number of non-empty rows, header included.
 	MaxRecords int
-	// MaxFields caps the column of a non-empty cell (1 is column A).
+	// MaxFields caps the column of a non-empty cell (1 is column A). The
+	// default is Excel's own limit; set it lower to refuse wide sheets.
+	// Empty cells never widen a row.
 	MaxFields int
 	// MaxFieldBytes caps the length of one cell in bytes.
 	MaxFieldBytes int

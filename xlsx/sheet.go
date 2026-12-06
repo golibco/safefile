@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 )
 
 // Excel's own limits.
@@ -151,7 +152,11 @@ func (sr *sheetReader) row(start xml.StartElement, maxFields int) (int, []string
 func (sr *sheetReader) value(c *cellXML) (string, error) {
 	switch c.T {
 	case "s":
-		i, err := strconv.Atoi(c.V)
+		v := strings.TrimSpace(c.V)
+		if v == "" {
+			return "", nil // <v/>: no string
+		}
+		i, err := strconv.Atoi(v)
 		if err != nil || i < 0 || i >= len(sr.wb.shared) {
 			return "", fmt.Errorf("%w: shared string %q", ErrInvalid, c.V)
 		}
@@ -164,7 +169,7 @@ func (sr *sheetReader) value(c *cellXML) (string, error) {
 	case "str", "e", "d":
 		return c.V, nil
 	case "b":
-		switch c.V {
+		switch strings.TrimSpace(c.V) {
 		case "":
 			return "", nil
 		case "0":
@@ -174,12 +179,13 @@ func (sr *sheetReader) value(c *cellXML) (string, error) {
 		}
 		return "", fmt.Errorf("%w: boolean %q", ErrInvalid, c.V)
 	case "", "n":
-		if c.V == "" {
+		v := strings.TrimSpace(c.V)
+		if v == "" {
 			return "", nil
 		}
 		if c.S >= 0 && c.S < len(sr.wb.styles) {
 			if kind := sr.wb.styles[c.S]; kind != notDate {
-				f, err := strconv.ParseFloat(c.V, 64)
+				f, err := strconv.ParseFloat(v, 64)
 				if err != nil {
 					return "", fmt.Errorf("%w: number %q", ErrInvalid, c.V)
 				}
@@ -188,7 +194,7 @@ func (sr *sheetReader) value(c *cellXML) (string, error) {
 				}
 			}
 		}
-		s, ok := formatNumber(c.V)
+		s, ok := formatNumber(v)
 		if !ok {
 			return "", fmt.Errorf("%w: number %q", ErrInvalid, c.V)
 		}

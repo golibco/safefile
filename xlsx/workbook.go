@@ -126,7 +126,16 @@ func loadWorkbook(p *pkg, allowMacros bool) (*workbook, error) {
 		return nil, fmt.Errorf("%w: no workbook part", ErrInvalid)
 	}
 
+	// A part's content type comes from an Override for its name, or else a
+	// Default for its extension.
 	mainType := ""
+	if i := strings.LastIndexByte(main, '.'); i >= 0 {
+		for _, d := range ct.Defaults {
+			if strings.EqualFold(d.Ext, main[i+1:]) {
+				mainType = strings.ToLower(d.Type)
+			}
+		}
+	}
 	macros := false
 	for _, o := range ct.Overrides {
 		t := strings.ToLower(o.Type)
