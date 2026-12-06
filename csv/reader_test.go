@@ -242,3 +242,21 @@ func TestControlByteConsistent(t *testing.T) {
 		}
 	}
 }
+
+func TestMaxRecordBytes(t *testing.T) {
+	// One unterminated quoted field: memory must stay bounded, long
+	// before MaxBytes.
+	big := "a,\"" + strings.Repeat("x", 200<<10)
+	r := NewReader(strings.NewReader(big))
+	r.MaxRecordBytes = 64 << 10
+	if _, err := r.Read(); !errors.Is(err, ErrRecordTooLarge) {
+		t.Fatalf("got %v, want ErrRecordTooLarge", err)
+	}
+
+	// Many records, each under the limit, are fine.
+	r = NewReader(strings.NewReader(strings.Repeat("abc,def\n", 100<<10)))
+	r.MaxRecordBytes = 64
+	if _, err := r.ReadAll(); err != nil {
+		t.Fatalf("small records: %v", err)
+	}
+}

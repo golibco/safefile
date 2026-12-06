@@ -74,3 +74,41 @@ func ExampleSchema() {
 	// [Alice alice@example.com pro]
 	// parse error on line 3, column 21: csv: column plan: field is not an allowed value
 }
+
+func ExampleUnmarshal() {
+	type Contact struct {
+		Name  string `csv:"name" validate:"required,max=100"`
+		Email string `csv:"email" validate:"required,email"`
+		Age   *int   `csv:"age" validate:"min=0,max=150"`
+	}
+	data := []byte("email,name,age\nalice@example.com,Alice,30\nbob@example.com,Bob,\n")
+
+	var contacts []Contact
+	if err := csv.Unmarshal(data, &contacts); err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, c := range contacts {
+		fmt.Println(c.Name, c.Email, c.Age != nil)
+	}
+
+	err := csv.Unmarshal([]byte("name,email\nMallory,not-an-email\n"), &contacts)
+	fmt.Println(err)
+	// Output:
+	// Alice alice@example.com true
+	// Bob bob@example.com false
+	// parse error on line 2, column 9: csv: column email: field is not an email address
+}
+
+func ExampleMarshal() {
+	type Row struct {
+		Name string `csv:"name"`
+		Note string `csv:"note"`
+	}
+	b, _ := csv.Marshal([]Row{{"Alice", "=HYPERLINK(\"http://evil\")"}, {"Bob", "a;=cmd|' /C calc'!A0"}})
+	fmt.Print(string(b))
+	// Output:
+	// name,note
+	// Alice,"'=HYPERLINK(""http://evil"")"
+	// Bob,a;'=cmd|' /C calc'!A0
+}

@@ -28,6 +28,10 @@
 // The Writer escapes cells that a spreadsheet would run as a formula
 // (CSV/formula injection).
 //
+// For structs, [Unmarshal], [Decoder], [Marshal] and [Encoder] work like
+// encoding/json, with validation from a validate tag. [ReadFile] goes from
+// a user-supplied file name to validated structs in one call.
+//
 // No CSV library can prevent SQL injection: that happens where the values
 // meet the database. Always pass parsed values as query parameters
 // ($1, ?), never with fmt.Sprintf.
@@ -39,17 +43,18 @@ import (
 	"encoding/csv"
 	"errors"
 	"io"
-	"net/http"
-	"strings"
-	"unicode/utf8"
+
+	"github.com/golibco/safefile/internal/limit"
+	"github.com/golibco/safefile/internal/sniff"
 )
 
 // Default limits, used when the matching Reader field is zero.
 const (
-	DefaultMaxBytes      = 50 << 20 // 50 MiB
-	DefaultMaxRecords    = 1_000_000
-	DefaultMaxFields     = 1_000
-	DefaultMaxFieldBytes = 64 << 10 // 64 KiB
+	DefaultMaxBytes       = 50 << 20 // 50 MiB
+	DefaultMaxRecords     = 1_000_000
+	DefaultMaxFields      = 1_000
+	DefaultMaxFieldBytes  = 64 << 10 // 64 KiB
+	DefaultMaxRecordBytes = 1 << 20  // 1 MiB
 )
 
 // Errors that encoding/csv also returns, re-exported so callers need only
@@ -62,12 +67,13 @@ var (
 
 // Safety errors. Use [errors.Is] to test for them.
 var (
-	ErrTooLarge       = errors.New("csv: input exceeds MaxBytes")
+	ErrTooLarge       = limit.ErrTooLarge
+	ErrRecordTooLarge = limit.ErrRecordTooLarge
 	ErrTooManyRecords = errors.New("csv: input exceeds MaxRecords")
 	ErrTooManyFields  = errors.New("csv: record exceeds MaxFields")
 	ErrFieldTooLong   = errors.New("csv: field exceeds MaxFieldBytes")
-	ErrBinary         = errors.New("csv: input is binary, not text")
-	ErrInvalidUTF8    = errors.New("csv: input is not valid UTF-8")
+	ErrBinary         = sniff.ErrBinary
+	ErrInvalidUTF8    = sniff.ErrInvalidUTF8
 )
 
 // A ParseError is returned for parsing errors. Line and column numbers are
@@ -104,6 +110,12 @@ type Reader struct {
 	MaxFields int
 	// MaxFieldBytes caps the length of one field in bytes.
 	MaxFieldBytes int
+	// MaxRecordBytes caps the bytes read for one record, and so the memory
+	// one record can use. It is enforced while reading, before the record
+	// is built, so one huge or unterminated quoted field cannot exhaust
+	// memory (golang/go#20169). Read-ahead makes it approximate, to within
+	// 4 KiB.
+	MaxRecordBytes int
 
 	// Schema, if set, checks every record against expected columns. See
 	// [Schema]. Set it before the first Read.
@@ -115,6 +127,7 @@ type Reader struct {
 	skipped int64 // bytes of byte order mark skipped
 	err     error // sticky error
 	schema  *schemaState
+	lr      *limit.Reader
 }
 
 // NewReader returns a new Reader that reads from r.
@@ -154,6 +167,10 @@ func (r *Reader) FieldPos(field int) (line, column int) {
 			panic("out of range index passed to FieldPos")
 		}
 		field = r.schema.order[field]
+		if field < 0 { // optional column absent from the header
+			line, _ := r.u.FieldPos(0)
+			return line, 0
+		}
 	}
 	return r.u.FieldPos(field)
 }
@@ -185,6 +202,7 @@ func (r *Reader) read(reuse bool) ([]string, error) {
 	r.u.TrimLeadingSpace = r.TrimLeadingSpace
 	r.u.ReuseRecord = reuse
 
+	r.lr.StartRecord()
 	rec, err := r.u.Read()
 	// encoding/csv records the first record's field count in
 	// FieldsPerRecord; keep it so the next sync does not reset it.
@@ -226,30 +244,21 @@ func (r *Reader) read(reuse bool) ([]string, error) {
 
 // init sniffs the start of the input and builds the underlying reader.
 func (r *Reader) init() error {
-	src := r.src
-	if max := limit64(r.MaxBytes, DefaultMaxBytes); max >= 0 {
-		src = &maxReader{r: src, n: max + 1}
-	}
-	br := bufio.NewReader(src)
+	r.lr = limit.NewReader(r.src,
+		limit.Or(r.MaxBytes, DefaultMaxBytes),
+		int64(limit.Or(r.MaxRecordBytes, DefaultMaxRecordBytes)))
+	br := bufio.NewReaderSize(r.lr, limit.ReadAhead)
 	head, err := br.Peek(512)
 	if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
 		return err
 	}
-	if bytes.HasPrefix(head, bom) {
-		br.Discard(len(bom))
-		r.skipped = int64(len(bom))
-		head = head[len(bom):]
+	if bytes.HasPrefix(head, sniff.BOM) {
+		br.Discard(len(sniff.BOM))
+		r.skipped = int64(len(sniff.BOM))
+		head = head[len(sniff.BOM):]
 	}
-	// DetectContentType calls any control byte "application/octet-stream".
-	// Reject that only for NUL, which no text file contains; other control
-	// characters are left to Schema, so the result does not depend on
-	// whether they fall in the first 512 bytes. Anything it recognises as
-	// a format (zip, exe, pdf, html, images, ...) is rejected.
-	switch ct := http.DetectContentType(head); {
-	case strings.HasPrefix(ct, "text/plain"):
-	case ct == "application/octet-stream" && bytes.IndexByte(head, 0) < 0:
-	default:
-		return ErrBinary
+	if err := sniff.Head(head); err != nil {
+		return err
 	}
 	r.u = csv.NewReader(br)
 	if r.Schema != nil {
@@ -265,28 +274,22 @@ func (r *Reader) init() error {
 	return nil
 }
 
-var bom = []byte("\xEF\xBB\xBF")
-
 func (r *Reader) check(rec []string) error {
 	r.records++
-	if max := limit(r.MaxRecords, DefaultMaxRecords); max >= 0 && r.records > max {
+	if max := limit.Or(r.MaxRecords, DefaultMaxRecords); max >= 0 && r.records > max {
 		return ErrTooManyRecords
 	}
-	if max := limit(r.MaxFields, DefaultMaxFields); max >= 0 && len(rec) > max {
+	if max := limit.Or(r.MaxFields, DefaultMaxFields); max >= 0 && len(rec) > max {
 		line, _ := r.u.FieldPos(0)
 		return &ParseError{StartLine: line, Line: line, Column: 1, Err: ErrTooManyFields}
 	}
-	maxField := limit(r.MaxFieldBytes, DefaultMaxFieldBytes)
+	maxField := limit.Or(r.MaxFieldBytes, DefaultMaxFieldBytes)
 	for i, f := range rec {
-		var err error
-		switch {
-		case maxField >= 0 && len(f) > maxField:
+		err := sniff.Field(f)
+		if err == nil && maxField >= 0 && len(f) > maxField {
 			err = ErrFieldTooLong
-		case strings.IndexByte(f, 0) >= 0:
-			err = ErrBinary
-		case !utf8.ValidString(f):
-			err = ErrInvalidUTF8
-		default:
+		}
+		if err == nil {
 			continue
 		}
 		line, col := r.u.FieldPos(i)
@@ -294,41 +297,4 @@ func (r *Reader) check(rec []string) error {
 		return &ParseError{StartLine: start, Line: line, Column: col, Err: err}
 	}
 	return nil
-}
-
-func limit(v, def int) int {
-	if v == 0 {
-		return def
-	}
-	return v
-}
-
-func limit64(v, def int64) int64 {
-	if v == 0 {
-		return def
-	}
-	return v
-}
-
-// maxReader reads at most n-1 bytes from r, then returns ErrTooLarge if more
-// remain. Unlike io.LimitReader it reports the overflow instead of silently
-// truncating, so a cut-off file can never look complete.
-type maxReader struct {
-	r io.Reader
-	n int64 // bytes allowed plus one
-}
-
-func (m *maxReader) Read(p []byte) (int, error) {
-	if m.n <= 0 {
-		return 0, ErrTooLarge
-	}
-	if int64(len(p)) > m.n {
-		p = p[:m.n]
-	}
-	n, err := m.r.Read(p)
-	m.n -= int64(n)
-	if m.n <= 0 {
-		return n - 1, ErrTooLarge
-	}
-	return n, err
 }

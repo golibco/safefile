@@ -3,8 +3,25 @@ package csv
 import (
 	"encoding/csv"
 	"io"
-	"strings"
-	"unicode/utf8"
+
+	"github.com/golibco/safefile/internal/formula"
+)
+
+// Escape says how a Writer neutralises cells that a spreadsheet would run
+// as a formula.
+type Escape int
+
+const (
+	// EscapeQuote prefixes a dangerous cell with a single quote ('), as
+	// OWASP and CWE-1236 recommend. Spreadsheets show the cell as text.
+	EscapeQuote Escape = iota
+	// EscapeTab prefixes a dangerous cell with a tab. OWASP calls this
+	// variant more resistant to Excel re-saving the file, which can drop a
+	// leading quote. The tab stays in the data.
+	EscapeTab
+	// EscapeNone writes cells as they are. Use it only when the output will
+	// never be opened in a spreadsheet.
+	EscapeNone
 )
 
 // A Writer writes records using CSV encoding, like [encoding/csv.Writer],
@@ -17,9 +34,9 @@ type Writer struct {
 	Comma   rune // Field delimiter (set to ',' by NewWriter)
 	UseCRLF bool // True to use \r\n as the line terminator
 
-	// DisableFormulaEscaping turns escaping off. Set it only when the
-	// output will never be opened in a spreadsheet.
-	DisableFormulaEscaping bool
+	// Escape picks how formula-like cells are neutralised. The default is
+	// EscapeQuote.
+	Escape Escape
 
 	w   *csv.Writer
 	buf []string
@@ -34,12 +51,18 @@ func NewWriter(w io.Writer) *Writer {
 func (w *Writer) Write(record []string) error {
 	w.w.Comma = w.Comma
 	w.w.UseCRLF = w.UseCRLF
-	if w.DisableFormulaEscaping {
+	var prefix string
+	switch w.Escape {
+	case EscapeNone:
 		return w.w.Write(record)
+	case EscapeTab:
+		prefix = "\t"
+	default:
+		prefix = "'"
 	}
 	w.buf = w.buf[:0]
 	for _, f := range record {
-		w.buf = append(w.buf, EscapeFormula(f))
+		w.buf = append(w.buf, formula.Escape(f, prefix))
 	}
 	return w.w.Write(w.buf)
 }
@@ -61,68 +84,23 @@ func (w *Writer) Flush() { w.w.Flush() }
 // Error reports any error from a previous Write or Flush.
 func (w *Writer) Error() error { return w.w.Error() }
 
-// EscapeFormula makes s safe to place in a spreadsheet cell. If s (after
-// leading spaces) starts with a character that spreadsheets treat as the
-// start of a formula, it is prefixed with a single quote, as OWASP
-// recommends. The characters are = + - @, tab, CR, LF, and their full-width
-// and small-form variants.
+// EscapeFormula makes s safe to place in a spreadsheet cell, using a
+// single-quote prefix.
 //
-// Plain decimal numbers such as "-12.5" or "+3e4" are left as they are:
-// they are not formulas, and escaping them would turn numbers into text.
+// A spreadsheet runs a cell as a formula when it starts with = + - @, tab,
+// CR or LF, or their full-width and small-form variants (＝ ＋ － ＠). OWASP
+// lists these. EscapeFormula puts a single quote before such a cell.
 //
-// Quote-prefixing is a mitigation, not a guarantee: some spreadsheets drop
-// the quote when a file is saved and opened again. If the file is meant for
-// spreadsheets, exporting .xlsx with typed text cells is stronger.
-func EscapeFormula(s string) string {
-	t := strings.TrimLeft(s, " ")
-	if t == "" {
-		return s
-	}
-	c, _ := utf8.DecodeRuneInString(t)
-	switch c {
-	case '=', '+', '-', '@', '\t', '\r', '\n',
-		'＝', '＋', '－', '＠', // full-width U+FF1D U+FF0B U+FF0D U+FF20
-		'﹦', '﹢', '﹣': // small forms U+FE66 U+FE62 U+FE63
-	default:
-		return s
-	}
-	if (c == '-' || c == '+') && isDecimal(t) {
-		return s
-	}
-	return "'" + s
-}
-
-// isDecimal reports whether s is a plain signed decimal number such as
-// "-1", "+2.5" or "-3e-4".
-func isDecimal(s string) bool {
-	i := 0
-	if i < len(s) && (s[i] == '+' || s[i] == '-') {
-		i++
-	}
-	digits := func() int {
-		n := 0
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-			n++
-		}
-		return n
-	}
-	n := digits()
-	if i < len(s) && s[i] == '.' {
-		i++
-		n += digits()
-	}
-	if n == 0 {
-		return false
-	}
-	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
-		i++
-		if i < len(s) && (s[i] == '+' || s[i] == '-') {
-			i++
-		}
-		if digits() == 0 {
-			return false
-		}
-	}
-	return i == len(s)
-}
+// It also checks the text after each separator, quote or line break inside
+// the cell (, ; " tab CR LF). A spreadsheet that splits on a different
+// separator, such as Excel in locales that use ";", would otherwise turn
+// "John;=cmd|..." into a second cell that starts with "=". Each such
+// segment is prefixed too, giving "John;'=cmd|...".
+//
+// Plain decimal numbers such as "-12.5" or "+3e4" are left alone: they are
+// not formulas, and escaping them would turn numbers into text.
+//
+// Prefixing is a mitigation, not a guarantee: Excel may drop the quote when
+// a file is saved and opened again. For spreadsheet users, .xlsx with typed
+// text cells is stronger.
+func EscapeFormula(s string) string { return formula.Escape(s, "'") }
