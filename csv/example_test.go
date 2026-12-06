@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/golibco/safefile/csv"
@@ -45,4 +46,31 @@ func ExampleWriter() {
 	// name,note
 	// Mallory,"'=HYPERLINK(""http://evil"")"
 	// Bob,-42
+}
+
+func ExampleSchema() {
+	in := "email,name,plan\nalice@example.com,Alice,pro\nbob@example.com,Bob,gold\n"
+	r := csv.NewReader(strings.NewReader(in))
+	r.Schema = &csv.Schema{
+		Header: true, // match by name, any order
+		Columns: []csv.Column{
+			{Name: "name", Required: true, MaxLen: 100},
+			{Name: "email", Required: true, Pattern: regexp.MustCompile(`^[^@\s]+@[^@\s]+$`)},
+			{Name: "plan", Allowed: []string{"free", "pro"}},
+		},
+	}
+	for {
+		rec, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			fmt.Println(err) // per-record: report and keep going
+			continue
+		}
+		fmt.Println(rec) // always [name email plan]
+	}
+	// Output:
+	// [Alice alice@example.com pro]
+	// parse error on line 3, column 21: csv: column plan: field is not an allowed value
 }

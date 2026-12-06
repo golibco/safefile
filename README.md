@@ -11,7 +11,7 @@ of import.
 ```go
 import (
 	"github.com/golibco/safefile"
-	"github.com/golibco/safefile/csv" // instead of "encoding/csv"
+	"github.com/golibco/safefile/csv"
 )
 
 f, err := safefile.Open("/srv/uploads", userFilename) // "../../etc/passwd" → error
@@ -47,6 +47,7 @@ Requires Go 1.24 or later (for `os.Root`).
 | Huge files | `csv.Reader` | `MaxBytes` (50 MiB default). Overflow is an **error**, not a silent truncation as with `io.LimitReader` |
 | Row / column bombs | `csv.Reader` | `MaxRecords` (1M), `MaxFields` (1000), `MaxFieldBytes` (64 KiB) |
 | File-type spoofing (`.exe`, `.xlsx`, `.pdf`, HTML renamed `.csv`) | `csv.Reader` | Sniffs magic bytes, rejects NUL bytes and invalid UTF-8 (`ErrBinary`, `ErrInvalidUTF8`) |
+| Bad or hostile values (wrong type, too long, escape sequences, bidi tricks) | `csv.Reader.Schema` | Checks every field: type, required, length, allowed values, pattern, custom func; rejects control and bidi characters in text |
 | Ragged or malformed rows | `csv.Reader` | Strict quoting and a consistent field count (the `encoding/csv` defaults); never returns a partial record |
 | Formula injection in exported CSV | `csv.Writer` | Prefixes cells starting with `= + - @ \t \r \n` (and full-width forms) with `'`. Plain numbers like `-12.5` are left alone |
 
@@ -56,13 +57,59 @@ caller that ignores one cannot then get `io.EOF` and treat a cut-off file as
 complete. Per-row errors (`*csv.ParseError`) leave the reader usable, as in
 `encoding/csv`.
 
+## Schema validation
+
+Set `Schema` to check every field before your code sees it:
+
+```go
+r := csv.NewReader(f)
+r.Schema = &csv.Schema{
+	Header: true, // match columns by name, in any order
+	Columns: []csv.Column{
+		{Name: "name", Required: true, MaxLen: 100},
+		{Name: "email", Required: true, Pattern: regexp.MustCompile(`^[^@\s]+@[^@\s]+$`)},
+		{Name: "age", Type: csv.Int},
+		{Name: "joined", Type: csv.Date}, // 2006-01-02 unless Layout is set
+		{Name: "plan", Allowed: []string{"free", "pro"}},
+	},
+}
+for {
+	rec, err := r.Read() // rec is always [name email age joined plan]
+	if err == io.EOF {
+		break
+	}
+	var fe *csv.FieldError
+	if errors.As(err, &fe) {
+		log.Printf("skipping bad row: %v", err) // line, column and column name; never the value
+		continue
+	}
+	if err != nil {
+		return err
+	}
+	// ...
+}
+```
+
+- With `Header`, the header row is checked and consumed, and records come
+  back in schema order. Missing, duplicate or (unless `AllowExtraColumns`)
+  unknown columns are an `ErrHeader` error, which is sticky.
+- Without `Header`, columns match by position and each row must have exactly
+  `len(Columns)` fields.
+- Types: `Text` (default), `Int`, `Float` (no NaN/Inf), `Bool`, `Date`.
+- `Text` fields reject control characters other than tab/CR/LF, and Unicode
+  bidirectional overrides ("Trojan Source"), unless `AllowControl` is set.
+- An empty field passes every check unless `Required` is set.
+- `Pattern` is not anchored for you: write `^...$`.
+- A failing field gives a `*csv.ParseError` wrapping a `*csv.FieldError`.
+  The reader stays usable, so you can skip the row.
+
 ## What it cannot do for you
 
 - **SQL injection** happens where values meet the database, not in the
   parser. Always use placeholders (`$1`, `?`) or a query builder such as sqlc;
   never `fmt.Sprintf` values into SQL.
-- **Schema validation**: check each field's type, length and allowed
-  characters before you use it.
+- **Business rules** beyond the schema (uniqueness, cross-field checks) are
+  yours; `Column.Validate` is the hook for per-field ones.
 - **Output escaping**: escape HTML in views and quote shell arguments.
 - `os.Root` stops escape *from* the directory, not access to other files
   *inside* it. Store uploads under names you generate.

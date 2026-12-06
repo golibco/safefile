@@ -225,3 +225,20 @@ func FuzzReader(f *testing.F) {
 		}
 	})
 }
+
+// A control byte must give the same result wherever it falls, inside or
+// past the sniffed prefix.
+func TestControlByteConsistent(t *testing.T) {
+	early := "a\x07b,c\n" + strings.Repeat("abc,def\n", 200)
+	late := strings.Repeat("abc,def\n", 200) + "a\x07b,c\n"
+	for _, in := range []string{early, late} {
+		if _, err := NewReader(strings.NewReader(in)).ReadAll(); err != nil {
+			t.Errorf("no schema: %v", err)
+		}
+		r := NewReader(strings.NewReader(in))
+		r.Schema = &Schema{Columns: []Column{{}, {}}}
+		if _, err := r.ReadAll(); !errors.Is(err, ErrControlChars) {
+			t.Errorf("schema: got %v, want ErrControlChars", err)
+		}
+	}
+}
