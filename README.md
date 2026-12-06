@@ -207,3 +207,18 @@ for {
 - Quote-prefixing is a mitigation: some spreadsheets drop the quote when the
   file is saved and reopened. For spreadsheet exports, `.xlsx` with typed
   text cells is stronger.
+
+## Layout
+
+```
+safefile/          safefile.Open: os.Root-confined file opening
+├── csv/           the CSV API: Reader, Writer, Schema, Decoder, Encoder
+└── internal/      shared building blocks, not importable from outside
+    ├── limit/       byte and per-record limits
+    ├── sniff/       binary detection, BOM handling
+    ├── formula/     spreadsheet formula escaping
+    ├── textcheck/   control and bidi character checks
+    └── fields/      struct tags, conversion, validate rules
+```
+
+New formats (for example `xlsx/`) go next to `csv/` and reuse `internal/`.
