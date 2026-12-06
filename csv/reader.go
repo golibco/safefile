@@ -105,11 +105,16 @@ type Reader struct {
 	// MaxFieldBytes caps the length of one field in bytes.
 	MaxFieldBytes int
 
+	// Schema, if set, checks every record against expected columns. See
+	// [Schema]. Set it before the first Read.
+	Schema *Schema
+
 	src     io.Reader
 	u       *csv.Reader
 	records int
 	skipped int64 // bytes of byte order mark skipped
 	err     error // sticky error
+	schema  *schemaState
 }
 
 // NewReader returns a new Reader that reads from r.
@@ -143,6 +148,12 @@ func (r *Reader) ReadAll() (records [][]string, err error) {
 func (r *Reader) FieldPos(field int) (line, column int) {
 	if r.u == nil {
 		panic("out of range index passed to FieldPos")
+	}
+	if r.schema != nil && r.schema.order != nil {
+		if field < 0 || field >= len(r.schema.order) {
+			panic("out of range index passed to FieldPos")
+		}
+		field = r.schema.order[field]
 	}
 	return r.u.FieldPos(field)
 }
@@ -191,6 +202,25 @@ func (r *Reader) read(reuse bool) ([]string, error) {
 		}
 		return nil, err
 	}
+	if st := r.schema; st != nil {
+		if st.header {
+			if err := st.readHeader(rec); err != nil {
+				r.err = err
+				return nil, err
+			}
+			return r.read(reuse)
+		}
+		out, bad, err := st.apply(rec, reuse)
+		if err != nil {
+			start, _ := r.u.FieldPos(0)
+			line, col := start, 1
+			if bad >= 0 {
+				line, col = r.u.FieldPos(bad)
+			}
+			return nil, &ParseError{StartLine: start, Line: line, Column: col, Err: err}
+		}
+		return out, nil
+	}
 	return rec, nil
 }
 
@@ -210,10 +240,28 @@ func (r *Reader) init() error {
 		r.skipped = int64(len(bom))
 		head = head[len(bom):]
 	}
-	if !strings.HasPrefix(http.DetectContentType(head), "text/plain") {
+	// DetectContentType calls any control byte "application/octet-stream".
+	// Reject that only for NUL, which no text file contains; other control
+	// characters are left to Schema, so the result does not depend on
+	// whether they fall in the first 512 bytes. Anything it recognises as
+	// a format (zip, exe, pdf, html, images, ...) is rejected.
+	switch ct := http.DetectContentType(head); {
+	case strings.HasPrefix(ct, "text/plain"):
+	case ct == "application/octet-stream" && bytes.IndexByte(head, 0) < 0:
+	default:
 		return ErrBinary
 	}
 	r.u = csv.NewReader(br)
+	if r.Schema != nil {
+		st, err := newSchemaState(r.Schema)
+		if err != nil {
+			return err
+		}
+		r.schema = st
+		if r.FieldsPerRecord == 0 {
+			r.FieldsPerRecord = -1 // the schema checks the field count
+		}
+	}
 	return nil
 }
 
