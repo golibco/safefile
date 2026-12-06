@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/golibco/safefile/internal/fields"
+	"github.com/golibco/safefile/internal/textcheck"
 )
 
 // A Type is the kind of value a Column holds.
@@ -101,10 +104,12 @@ type Column struct {
 // Schema errors. Use [errors.Is] to test for them.
 var (
 	ErrHeader       = errors.New("csv: header does not match schema")
-	ErrRequired     = errors.New("required field is empty")
-	ErrType         = errors.New("field has the wrong type")
-	ErrTooLong      = errors.New("field is longer than MaxLen")
-	ErrNotAllowed   = errors.New("field is not an allowed value")
+	ErrRequired     = fields.ErrRequired
+	ErrType         = fields.ErrType
+	ErrTooLong      = fields.ErrTooLong
+	ErrNotAllowed   = fields.ErrNotAllowed
+	ErrRange        = fields.ErrRange
+	ErrEmail        = fields.ErrEmail
 	ErrPattern      = errors.New("field does not match pattern")
 	ErrControlChars = errors.New("field contains control or bidi characters")
 )
@@ -134,7 +139,7 @@ func newSchemaState(s *Schema) (*schemaState, error) {
 	seen := map[string]bool{}
 	for i, c := range s.Columns {
 		if s.Header {
-			k := normName(c.Name)
+			k := fields.NormName(c.Name)
 			if k == "" {
 				return nil, fmt.Errorf("csv: schema column %d has no Name", i+1)
 			}
@@ -157,13 +162,11 @@ func newSchemaState(s *Schema) (*schemaState, error) {
 	return st, nil
 }
 
-func normName(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-
 // readHeader maps schema columns to positions in the header record.
 func (st *schemaState) readHeader(rec []string) error {
 	pos := map[string]int{}
 	for i, h := range rec {
-		k := normName(h)
+		k := fields.NormName(h)
 		if _, dup := pos[k]; dup {
 			return fmt.Errorf("%w: column %q appears twice", ErrHeader, strings.TrimSpace(h))
 		}
@@ -172,7 +175,7 @@ func (st *schemaState) readHeader(rec []string) error {
 	st.order = make([]int, len(st.s.Columns))
 	used := 0
 	for i, c := range st.s.Columns {
-		j, ok := pos[normName(c.Name)]
+		j, ok := pos[fields.NormName(c.Name)]
 		if !ok {
 			if c.Optional {
 				st.order[i] = -1
@@ -185,7 +188,7 @@ func (st *schemaState) readHeader(rec []string) error {
 	}
 	if used < len(rec) && !st.s.AllowExtraColumns {
 		for _, h := range rec {
-			if !slices.ContainsFunc(st.s.Columns, func(c Column) bool { return normName(c.Name) == normName(h) }) {
+			if !slices.ContainsFunc(st.s.Columns, func(c Column) bool { return fields.NormName(c.Name) == fields.NormName(h) }) {
 				return fmt.Errorf("%w: unexpected column %q", ErrHeader, strings.TrimSpace(h))
 			}
 		}
@@ -242,7 +245,7 @@ func (c *Column) check(v string) error {
 	}
 	switch c.Type {
 	case Text:
-		if !c.AllowControl && strings.ContainsFunc(v, isUnsafeRune) {
+		if !c.AllowControl && textcheck.HasUnsafe(v) {
 			return ErrControlChars
 		}
 	case Int:
@@ -277,21 +280,4 @@ func (c *Column) check(v string) error {
 		return c.Validate(v)
 	}
 	return nil
-}
-
-// isUnsafeRune reports control characters other than tab, CR and LF, and
-// Unicode bidirectional formatting characters (CVE-2021-42574, "Trojan
-// Source").
-func isUnsafeRune(r rune) bool {
-	switch {
-	case r == '\t' || r == '\n' || r == '\r':
-		return false
-	case r < 0x20 || (r >= 0x7f && r <= 0x9f):
-		return true
-	case r == 0x061c || r == 0x200e || r == 0x200f,
-		r >= 0x202a && r <= 0x202e,
-		r >= 0x2066 && r <= 0x2069:
-		return true
-	}
-	return false
 }

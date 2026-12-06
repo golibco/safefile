@@ -43,9 +43,9 @@ import (
 	"encoding/csv"
 	"errors"
 	"io"
-	"net/http"
-	"strings"
-	"unicode/utf8"
+
+	"github.com/golibco/safefile/internal/limit"
+	"github.com/golibco/safefile/internal/sniff"
 )
 
 // Default limits, used when the matching Reader field is zero.
@@ -67,13 +67,13 @@ var (
 
 // Safety errors. Use [errors.Is] to test for them.
 var (
-	ErrTooLarge       = errors.New("csv: input exceeds MaxBytes")
-	ErrRecordTooLarge = errors.New("csv: record exceeds MaxRecordBytes")
+	ErrTooLarge       = limit.ErrTooLarge
+	ErrRecordTooLarge = limit.ErrRecordTooLarge
 	ErrTooManyRecords = errors.New("csv: input exceeds MaxRecords")
 	ErrTooManyFields  = errors.New("csv: record exceeds MaxFields")
 	ErrFieldTooLong   = errors.New("csv: field exceeds MaxFieldBytes")
-	ErrBinary         = errors.New("csv: input is binary, not text")
-	ErrInvalidUTF8    = errors.New("csv: input is not valid UTF-8")
+	ErrBinary         = sniff.ErrBinary
+	ErrInvalidUTF8    = sniff.ErrInvalidUTF8
 )
 
 // A ParseError is returned for parsing errors. Line and column numbers are
@@ -127,7 +127,7 @@ type Reader struct {
 	skipped int64 // bytes of byte order mark skipped
 	err     error // sticky error
 	schema  *schemaState
-	mr      *maxReader
+	lr      *limit.Reader
 }
 
 // NewReader returns a new Reader that reads from r.
@@ -202,7 +202,7 @@ func (r *Reader) read(reuse bool) ([]string, error) {
 	r.u.TrimLeadingSpace = r.TrimLeadingSpace
 	r.u.ReuseRecord = reuse
 
-	r.mr.window = 0
+	r.lr.StartRecord()
 	rec, err := r.u.Read()
 	// encoding/csv records the first record's field count in
 	// FieldsPerRecord; keep it so the next sync does not reset it.
@@ -244,33 +244,21 @@ func (r *Reader) read(reuse bool) ([]string, error) {
 
 // init sniffs the start of the input and builds the underlying reader.
 func (r *Reader) init() error {
-	r.mr = &maxReader{r: r.src, n: -1, windowMax: -1}
-	if max := limit64(r.MaxBytes, DefaultMaxBytes); max >= 0 {
-		r.mr.n = max + 1
-	}
-	if max := limit(r.MaxRecordBytes, DefaultMaxRecordBytes); max >= 0 {
-		r.mr.windowMax = int64(max) + readAhead
-	}
-	br := bufio.NewReaderSize(r.mr, readAhead)
+	r.lr = limit.NewReader(r.src,
+		limit.Or(r.MaxBytes, DefaultMaxBytes),
+		int64(limit.Or(r.MaxRecordBytes, DefaultMaxRecordBytes)))
+	br := bufio.NewReaderSize(r.lr, limit.ReadAhead)
 	head, err := br.Peek(512)
 	if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
 		return err
 	}
-	if bytes.HasPrefix(head, bom) {
-		br.Discard(len(bom))
-		r.skipped = int64(len(bom))
-		head = head[len(bom):]
+	if bytes.HasPrefix(head, sniff.BOM) {
+		br.Discard(len(sniff.BOM))
+		r.skipped = int64(len(sniff.BOM))
+		head = head[len(sniff.BOM):]
 	}
-	// DetectContentType calls any control byte "application/octet-stream".
-	// Reject that only for NUL, which no text file contains; other control
-	// characters are left to Schema, so the result does not depend on
-	// whether they fall in the first 512 bytes. Anything it recognises as
-	// a format (zip, exe, pdf, html, images, ...) is rejected.
-	switch ct := http.DetectContentType(head); {
-	case strings.HasPrefix(ct, "text/plain"):
-	case ct == "application/octet-stream" && bytes.IndexByte(head, 0) < 0:
-	default:
-		return ErrBinary
+	if err := sniff.Head(head); err != nil {
+		return err
 	}
 	r.u = csv.NewReader(br)
 	if r.Schema != nil {
@@ -286,28 +274,22 @@ func (r *Reader) init() error {
 	return nil
 }
 
-var bom = []byte("\xEF\xBB\xBF")
-
 func (r *Reader) check(rec []string) error {
 	r.records++
-	if max := limit(r.MaxRecords, DefaultMaxRecords); max >= 0 && r.records > max {
+	if max := limit.Or(r.MaxRecords, DefaultMaxRecords); max >= 0 && r.records > max {
 		return ErrTooManyRecords
 	}
-	if max := limit(r.MaxFields, DefaultMaxFields); max >= 0 && len(rec) > max {
+	if max := limit.Or(r.MaxFields, DefaultMaxFields); max >= 0 && len(rec) > max {
 		line, _ := r.u.FieldPos(0)
 		return &ParseError{StartLine: line, Line: line, Column: 1, Err: ErrTooManyFields}
 	}
-	maxField := limit(r.MaxFieldBytes, DefaultMaxFieldBytes)
+	maxField := limit.Or(r.MaxFieldBytes, DefaultMaxFieldBytes)
 	for i, f := range rec {
-		var err error
-		switch {
-		case maxField >= 0 && len(f) > maxField:
+		err := sniff.Field(f)
+		if err == nil && maxField >= 0 && len(f) > maxField {
 			err = ErrFieldTooLong
-		case strings.IndexByte(f, 0) >= 0:
-			err = ErrBinary
-		case !utf8.ValidString(f):
-			err = ErrInvalidUTF8
-		default:
+		}
+		if err == nil {
 			continue
 		}
 		line, col := r.u.FieldPos(i)
@@ -315,59 +297,4 @@ func (r *Reader) check(rec []string) error {
 		return &ParseError{StartLine: start, Line: line, Column: col, Err: err}
 	}
 	return nil
-}
-
-func limit(v, def int) int {
-	if v == 0 {
-		return def
-	}
-	return v
-}
-
-func limit64(v, def int64) int64 {
-	if v == 0 {
-		return def
-	}
-	return v
-}
-
-const readAhead = 4096
-
-// maxReader enforces MaxBytes and MaxRecordBytes on the raw input.
-//
-// For MaxBytes it reads at most n-1 bytes, then returns ErrTooLarge if more
-// remain. Unlike io.LimitReader it reports the overflow instead of silently
-// truncating, so a cut-off file can never look complete.
-//
-// For MaxRecordBytes, window counts bytes read since the Reader started the
-// current record; past windowMax it returns ErrRecordTooLarge.
-type maxReader struct {
-	r         io.Reader
-	n         int64 // bytes allowed plus one; negative means no limit
-	window    int64
-	windowMax int64 // negative means no limit
-}
-
-func (m *maxReader) Read(p []byte) (int, error) {
-	if m.windowMax >= 0 && m.window > m.windowMax {
-		return 0, ErrRecordTooLarge
-	}
-	if m.n < 0 {
-		n, err := m.r.Read(p)
-		m.window += int64(n)
-		return n, err
-	}
-	if m.n == 0 {
-		return 0, ErrTooLarge
-	}
-	if int64(len(p)) > m.n {
-		p = p[:m.n]
-	}
-	n, err := m.r.Read(p)
-	m.n -= int64(n)
-	m.window += int64(n)
-	if m.n == 0 {
-		return n - 1, ErrTooLarge
-	}
-	return n, err
 }

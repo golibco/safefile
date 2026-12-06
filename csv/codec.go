@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/golibco/safefile"
+	"github.com/golibco/safefile/internal/fields"
 )
 
 // Unmarshal parses CSV data with a header row into v, which must be a
@@ -72,7 +73,7 @@ type Decoder struct {
 	*Reader
 	disallowUnknown bool
 	typ             reflect.Type
-	fields          []field
+	fields          []fields.Field
 }
 
 // NewDecoder returns a Decoder that reads from r.
@@ -114,10 +115,10 @@ func (d *Decoder) Decode(v any) error {
 	sv.SetZero()
 	for i := range d.fields {
 		f := &d.fields[i]
-		if err := f.set(sv, rec[i]); err != nil {
+		if err := f.Set(sv, rec[i]); err != nil {
 			line, col := d.FieldPos(i)
 			start, _ := d.FieldPos(0)
-			return &ParseError{StartLine: start, Line: line, Column: col, Err: &FieldError{Column: f.name, Err: err}}
+			return &ParseError{StartLine: start, Line: line, Column: col, Err: &FieldError{Column: f.Name, Err: err}}
 		}
 	}
 	if val, ok := v.(interface{ Validate() error }); ok {
@@ -139,20 +140,20 @@ func (d *Decoder) setType(t reflect.Type) error {
 	if d.Reader.u != nil {
 		return errors.New("csv: Decode after Read")
 	}
-	fields, err := typeFields(t)
+	fs, err := fields.Of(t)
 	if err != nil {
 		return err
 	}
-	cols := make([]Column, len(fields))
-	for i, f := range fields {
+	cols := make([]Column, len(fs))
+	for i, f := range fs {
 		cols[i] = Column{
-			Name:         f.name,
-			Optional:     !f.rules.required,
-			AllowControl: f.rules.allowControl,
+			Name:         f.Name,
+			Optional:     !f.Rules.Required,
+			AllowControl: f.Rules.AllowControl,
 		}
 	}
 	d.Reader.Schema = &Schema{Columns: cols, Header: true, AllowExtraColumns: !d.disallowUnknown}
-	d.typ, d.fields = t, fields
+	d.typ, d.fields = t, fs
 	return nil
 }
 
@@ -209,7 +210,7 @@ func Marshal(v any) ([]byte, error) {
 type Encoder struct {
 	*Writer
 	typ    reflect.Type
-	fields []field
+	fields []fields.Field
 	row    []string
 }
 
@@ -256,7 +257,7 @@ func (e *Encoder) encode(rv reflect.Value) error {
 	}
 	e.row = e.row[:0]
 	for i := range e.fields {
-		s, err := e.fields[i].format(rv)
+		s, err := e.fields[i].Format(rv)
 		if err != nil {
 			return err
 		}
@@ -275,14 +276,14 @@ func (e *Encoder) setType(t reflect.Type) error {
 	if t.Kind() != reflect.Struct {
 		return fmt.Errorf("csv: Encode needs structs, got %v", t)
 	}
-	fields, err := typeFields(t)
+	fs, err := fields.Of(t)
 	if err != nil {
 		return err
 	}
-	header := make([]string, len(fields))
-	for i, f := range fields {
-		header[i] = f.name
+	header := make([]string, len(fs))
+	for i, f := range fs {
+		header[i] = f.Name
 	}
-	e.typ, e.fields = t, fields
+	e.typ, e.fields = t, fs
 	return e.Write(header)
 }

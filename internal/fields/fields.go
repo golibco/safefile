@@ -1,4 +1,6 @@
-package csv
+// Package fields maps struct fields to text cells: names from csv tags,
+// conversion to and from text, and validate-tag rules.
+package fields
 
 import (
 	"encoding"
@@ -15,11 +17,19 @@ import (
 	"unicode/utf8"
 )
 
-// Errors from validate tags. Use [errors.Is] to test for them.
+// Errors for a cell that fails a check. Public packages re-export them.
 var (
-	ErrRange = errors.New("field is out of range")
-	ErrEmail = errors.New("field is not an email address")
+	ErrRequired   = errors.New("required field is empty")
+	ErrType       = errors.New("field has the wrong type")
+	ErrTooLong    = errors.New("field is longer than MaxLen")
+	ErrNotAllowed = errors.New("field is not an allowed value")
+	ErrRange      = errors.New("field is out of range")
+	ErrEmail      = errors.New("field is not an email address")
 )
+
+// NormName is the form column names are compared in: trimmed and lower
+// case.
+func NormName(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // kind is how a struct field is converted to and from text.
 type kind int
@@ -40,22 +50,22 @@ var (
 	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
 )
 
-// field describes one struct field mapped to a CSV column.
-type field struct {
-	name   string // column name
-	goName string // for error messages about the struct
+// A Field is one struct field mapped to a column.
+type Field struct {
+	Name   string // column name
+	GoName string // for error messages about the struct
 	index  []int
 	ptr    bool         // field is a pointer to base
 	base   reflect.Type // the field's type, without the pointer
 	kind   kind
 	layout string // time layout from the layout tag
-	rules  rules
+	Rules  Rules
 }
 
-// rules come from the validate tag. The syntax follows
+// Rules come from the validate tag. The syntax follows
 // github.com/go-playground/validator: "required,min=1,max=100,oneof=a b".
-type rules struct {
-	required     bool
+type Rules struct {
+	Required     bool
 	min, max     float64
 	hasMin       bool
 	hasMax       bool
@@ -63,17 +73,18 @@ type rules struct {
 	hasLen       bool
 	oneof        []string
 	email        bool
-	allowControl bool
+	AllowControl bool // left to the caller's text check
 }
 
-var fieldCache sync.Map // reflect.Type -> []field
+var cache sync.Map // reflect.Type -> []Field
 
-// typeFields returns the CSV fields of struct type t.
-func typeFields(t reflect.Type) ([]field, error) {
-	if f, ok := fieldCache.Load(t); ok {
-		return f.([]field), nil
+// Of returns the fields of struct type t, in order. Exported fields are
+// included unless tagged csv:"-"; fields of embedded structs are promoted.
+func Of(t reflect.Type) ([]Field, error) {
+	if f, ok := cache.Load(t); ok {
+		return f.([]Field), nil
 	}
-	var fields []field
+	var fields []Field
 	seen := map[string]string{}
 	for _, sf := range reflect.VisibleFields(t) {
 		if sf.Anonymous {
@@ -87,39 +98,39 @@ func typeFields(t reflect.Type) ([]field, error) {
 			continue
 		}
 		if err := checkPath(t, sf.Index); err != nil {
-			return nil, fmt.Errorf("csv: field %s: %w", sf.Name, err)
+			return nil, fmt.Errorf("safefile: field %s: %w", sf.Name, err)
 		}
 		name, _, _ := strings.Cut(tag, ",")
 		if name == "" {
 			name = sf.Name
 		}
-		f := field{name: name, goName: sf.Name, index: sf.Index, base: sf.Type, layout: sf.Tag.Get("layout")}
+		f := Field{Name: name, GoName: sf.Name, index: sf.Index, base: sf.Type, layout: sf.Tag.Get("layout")}
 		if f.base.Kind() == reflect.Pointer {
 			f.ptr = true
 			f.base = f.base.Elem()
 		}
 		k, err := kindOf(f.base)
 		if err != nil {
-			return nil, fmt.Errorf("csv: field %s: %w", sf.Name, err)
+			return nil, fmt.Errorf("safefile: field %s: %w", sf.Name, err)
 		}
 		f.kind = k
 		if f.layout != "" && k != kTime {
-			return nil, fmt.Errorf("csv: field %s: layout tag on a %v field", sf.Name, f.base)
+			return nil, fmt.Errorf("safefile: field %s: layout tag on a %v field", sf.Name, f.base)
 		}
-		if f.rules, err = parseRules(sf.Tag.Get("validate"), k); err != nil {
-			return nil, fmt.Errorf("csv: field %s: %w", sf.Name, err)
+		if f.Rules, err = parseRules(sf.Tag.Get("validate"), k); err != nil {
+			return nil, fmt.Errorf("safefile: field %s: %w", sf.Name, err)
 		}
-		key := normName(name)
+		key := NormName(name)
 		if other, dup := seen[key]; dup {
-			return nil, fmt.Errorf("csv: fields %s and %s both use column %q", other, sf.Name, name)
+			return nil, fmt.Errorf("safefile: fields %s and %s both use column %q", other, sf.Name, name)
 		}
 		seen[key] = sf.Name
 		fields = append(fields, f)
 	}
 	if len(fields) == 0 {
-		return nil, fmt.Errorf("csv: %v has no exported fields", t)
+		return nil, fmt.Errorf("safefile: %v has no exported fields", t)
 	}
-	fieldCache.Store(t, fields)
+	cache.Store(t, fields)
 	return fields, nil
 }
 
@@ -158,8 +169,8 @@ func kindOf(t reflect.Type) (kind, error) {
 	return 0, fmt.Errorf("unsupported type %v", t)
 }
 
-func parseRules(tag string, k kind) (rules, error) {
-	var r rules
+func parseRules(tag string, k kind) (Rules, error) {
+	var r Rules
 	if tag == "" {
 		return r, nil
 	}
@@ -179,7 +190,7 @@ func parseRules(tag string, k kind) (rules, error) {
 		switch key {
 		case "":
 		case "required":
-			r.required = true
+			r.Required = true
 		case "min":
 			r.min, err = num()
 			r.hasMin = true
@@ -204,7 +215,7 @@ func parseRules(tag string, k kind) (rules, error) {
 				err = errors.New(`validate rule "email" needs a string field`)
 			}
 		case "allowcontrol":
-			r.allowControl = true
+			r.AllowControl = true
 		default:
 			// Fail closed: an unknown rule must not look like a check.
 			err = fmt.Errorf("unknown validate rule %q", key)
@@ -216,10 +227,11 @@ func parseRules(tag string, k kind) (rules, error) {
 	return r, nil
 }
 
-// set converts s and stores it in the struct field of v.
-func (f *field) set(v reflect.Value, s string) error {
+// Set converts s and stores it in the field of struct v. An empty s leaves
+// the zero value, unless the field is required.
+func (f *Field) Set(v reflect.Value, s string) error {
 	if s == "" {
-		if f.rules.required {
+		if f.Rules.Required {
 			return ErrRequired
 		}
 		return nil // leave the zero value (nil for pointers)
@@ -272,10 +284,10 @@ func (f *field) set(v reflect.Value, s string) error {
 			return fmt.Errorf("%w: %w", ErrType, err)
 		}
 	}
-	return f.rules.check(s, num, f.kind)
+	return f.Rules.check(s, num, f.kind)
 }
 
-func typeErr(f *field) error {
+func typeErr(f *Field) error {
 	switch f.kind {
 	case kTime:
 		layout := f.layout
@@ -287,7 +299,7 @@ func typeErr(f *field) error {
 	return fmt.Errorf("%w: want %v", ErrType, f.base)
 }
 
-func (r *rules) check(s string, num float64, k kind) error {
+func (r *Rules) check(s string, num float64, k kind) error {
 	if r.oneof != nil && !slices.Contains(r.oneof, s) {
 		return ErrNotAllowed
 	}
@@ -328,8 +340,9 @@ func parseTime(s, layout string) (time.Time, error) {
 	return time.Parse(time.DateOnly, s)
 }
 
-// format converts the struct field of v to text.
-func (f *field) format(v reflect.Value) (string, error) {
+// Format converts the field of struct v to text. A nil pointer or a zero
+// time.Time gives "".
+func (f *Field) Format(v reflect.Value) (string, error) {
 	fv := v.FieldByIndex(f.index)
 	if f.ptr {
 		if fv.IsNil() {
@@ -365,7 +378,7 @@ func (f *field) format(v reflect.Value) (string, error) {
 		case fv.CanAddr() && reflect.PointerTo(f.base).Implements(textMarshalerType):
 			m = fv.Addr().Interface().(encoding.TextMarshaler)
 		default:
-			return "", fmt.Errorf("csv: field %s: %v has no MarshalText method", f.goName, f.base)
+			return "", fmt.Errorf("safefile: field %s: %v has no MarshalText method", f.GoName, f.base)
 		}
 		b, err := m.MarshalText()
 		return string(b), err
