@@ -18,9 +18,9 @@ func TestEscapeFormula(t *testing.T) {
 		{"+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"},
 		{"-2+3+cmd|' /C calc'!A0", "'-2+3+cmd|' /C calc'!A0"},
 		{"@SUM(A1:A2)", "'@SUM(A1:A2)"},
-		{"\t=1", "'\t=1"},
-		{"\r=1", "'\r=1"},
-		{"\n=1", "'\n=1"},
+		{"\t=1", "'\t'=1"},
+		{"\r=1", "'\r'=1"},
+		{"\n=1", "'\n'=1"},
 		{"  =1", "'  =1"},
 		{"＝1+1", "'＝1+1"},
 		{"＋1", "'＋1"},
@@ -40,6 +40,17 @@ func TestEscapeFormula(t *testing.T) {
 		{"-.", "'-."},
 		{"-0x10", "'-0x10"},
 		{"-Inf", "'-Inf"},
+		// Formulas after an inner separator, quote or line break.
+		{"John;=cmd|' /C calc'!A0", "John;'=cmd|' /C calc'!A0"},
+		{"a,=1", "a,'=1"},
+		{"a, @x", "a,' @x"},
+		{"a\"=1", "a\"'=1"},
+		{"a\n=1", "a\n'=1"},
+		{"=1;=2", "'=1;'=2"},
+		{"1;-5;+2.5", "1;-5;+2.5"},
+		{"\t", "'\t"},
+		{"x\t", "x\t"},
+		{"a;b,c", "a;b,c"},
 	}
 	for _, tt := range tests {
 		if got := EscapeFormula(tt.in); got != tt.want {
@@ -64,12 +75,23 @@ func TestWriter(t *testing.T) {
 	}
 }
 
+func TestWriterEscapeTab(t *testing.T) {
+	var buf bytes.Buffer
+	w := NewWriter(&buf)
+	w.Escape = EscapeTab
+	w.WriteAll([][]string{{"=1+2", "ok", "-3"}})
+	// The tab-prefixed cell is quoted, as OWASP's example shows.
+	if got, want := buf.String(), "\"\t=1+2\",ok,-3\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestWriterOptions(t *testing.T) {
 	var buf bytes.Buffer
 	w := NewWriter(&buf)
 	w.Comma = ';'
 	w.UseCRLF = true
-	w.DisableFormulaEscaping = true
+	w.Escape = EscapeNone
 	w.Write([]string{"=1", "x"})
 	w.Flush()
 	if err := w.Error(); err != nil {
@@ -111,8 +133,8 @@ func FuzzWriter(f *testing.F) {
 		if !reflect.DeepEqual(cell, EscapeFormula(s)) {
 			t.Fatalf("round trip: got %q, want %q", cell, EscapeFormula(s))
 		}
-		if EscapeFormula(cell) != cell && !strings.HasPrefix(cell, "'") {
-			t.Fatalf("cell %q still looks like a formula", cell)
+		if again := EscapeFormula(cell); again != cell {
+			t.Fatalf("escaping is not idempotent: %q -> %q", cell, again)
 		}
 	})
 }

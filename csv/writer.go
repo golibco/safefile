@@ -7,6 +7,23 @@ import (
 	"unicode/utf8"
 )
 
+// Escape says how a Writer neutralises cells that a spreadsheet would run
+// as a formula.
+type Escape int
+
+const (
+	// EscapeQuote prefixes a dangerous cell with a single quote ('), as
+	// OWASP and CWE-1236 recommend. Spreadsheets show the cell as text.
+	EscapeQuote Escape = iota
+	// EscapeTab prefixes a dangerous cell with a tab. OWASP calls this
+	// variant more resistant to Excel re-saving the file, which can drop a
+	// leading quote. The tab stays in the data.
+	EscapeTab
+	// EscapeNone writes cells as they are. Use it only when the output will
+	// never be opened in a spreadsheet.
+	EscapeNone
+)
+
 // A Writer writes records using CSV encoding, like [encoding/csv.Writer],
 // escaping any field that a spreadsheet would run as a formula. See
 // [EscapeFormula].
@@ -17,9 +34,9 @@ type Writer struct {
 	Comma   rune // Field delimiter (set to ',' by NewWriter)
 	UseCRLF bool // True to use \r\n as the line terminator
 
-	// DisableFormulaEscaping turns escaping off. Set it only when the
-	// output will never be opened in a spreadsheet.
-	DisableFormulaEscaping bool
+	// Escape picks how formula-like cells are neutralised. The default is
+	// EscapeQuote.
+	Escape Escape
 
 	w   *csv.Writer
 	buf []string
@@ -34,12 +51,18 @@ func NewWriter(w io.Writer) *Writer {
 func (w *Writer) Write(record []string) error {
 	w.w.Comma = w.Comma
 	w.w.UseCRLF = w.UseCRLF
-	if w.DisableFormulaEscaping {
+	var prefix string
+	switch w.Escape {
+	case EscapeNone:
 		return w.w.Write(record)
+	case EscapeTab:
+		prefix = "\t"
+	default:
+		prefix = "'"
 	}
 	w.buf = w.buf[:0]
 	for _, f := range record {
-		w.buf = append(w.buf, EscapeFormula(f))
+		w.buf = append(w.buf, escape(f, prefix))
 	}
 	return w.w.Write(w.buf)
 }
@@ -61,35 +84,82 @@ func (w *Writer) Flush() { w.w.Flush() }
 // Error reports any error from a previous Write or Flush.
 func (w *Writer) Error() error { return w.w.Error() }
 
-// EscapeFormula makes s safe to place in a spreadsheet cell. If s (after
-// leading spaces) starts with a character that spreadsheets treat as the
-// start of a formula, it is prefixed with a single quote, as OWASP
-// recommends. The characters are = + - @, tab, CR, LF, and their full-width
-// and small-form variants.
+// EscapeFormula makes s safe to place in a spreadsheet cell, using a
+// single-quote prefix.
 //
-// Plain decimal numbers such as "-12.5" or "+3e4" are left as they are:
-// they are not formulas, and escaping them would turn numbers into text.
+// A spreadsheet runs a cell as a formula when it starts with = + - @, tab,
+// CR or LF, or their full-width and small-form variants (＝ ＋ － ＠). OWASP
+// lists these. EscapeFormula puts a single quote before such a cell.
 //
-// Quote-prefixing is a mitigation, not a guarantee: some spreadsheets drop
-// the quote when a file is saved and opened again. If the file is meant for
-// spreadsheets, exporting .xlsx with typed text cells is stronger.
-func EscapeFormula(s string) string {
-	t := strings.TrimLeft(s, " ")
-	if t == "" {
+// It also checks the text after each separator, quote or line break inside
+// the cell (, ; " tab CR LF). A spreadsheet that splits on a different
+// separator, such as Excel in locales that use ";", would otherwise turn
+// "John;=cmd|..." into a second cell that starts with "=". Each such
+// segment is prefixed too, giving "John;'=cmd|...".
+//
+// Plain decimal numbers such as "-12.5" or "+3e4" are left alone: they are
+// not formulas, and escaping them would turn numbers into text.
+//
+// Prefixing is a mitigation, not a guarantee: Excel may drop the quote when
+// a file is saved and opened again. For spreadsheet users, .xlsx with typed
+// text cells is stronger.
+func EscapeFormula(s string) string { return escape(s, "'") }
+
+func escape(s, prefix string) string {
+	var at []int // byte offsets to insert prefix at
+	start := 0
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && !isBoundary(s[i]) {
+			continue
+		}
+		if dangerous(s[start:i]) {
+			at = append(at, start)
+		}
+		start = i + 1
+	}
+	// A cell that starts with a boundary character (tab, CR, LF) is itself
+	// dangerous; the loop above only saw the empty segment before it.
+	if len(s) > 0 && (s[0] == '\t' || s[0] == '\r' || s[0] == '\n') && (len(at) == 0 || at[0] != 0) {
+		at = append([]int{0}, at...)
+	}
+	if len(at) == 0 {
 		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + len(at)*len(prefix))
+	last := 0
+	for _, i := range at {
+		b.WriteString(s[last:i])
+		b.WriteString(prefix)
+		last = i
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isBoundary(c byte) bool {
+	switch c {
+	case ',', ';', '"', '\t', '\r', '\n':
+		return true
+	}
+	return false
+}
+
+// dangerous reports whether seg, after leading spaces, starts like a formula.
+func dangerous(seg string) bool {
+	t := strings.TrimLeft(seg, " ")
+	if t == "" {
+		return false
 	}
 	c, _ := utf8.DecodeRuneInString(t)
 	switch c {
-	case '=', '+', '-', '@', '\t', '\r', '\n',
+	case '=', '+', '-', '@',
 		'＝', '＋', '－', '＠', // full-width U+FF1D U+FF0B U+FF0D U+FF20
 		'﹦', '﹢', '﹣': // small forms U+FE66 U+FE62 U+FE63
 	default:
-		return s
+		return false
 	}
-	if (c == '-' || c == '+') && isDecimal(t) {
-		return s
-	}
-	return "'" + s
+	return !((c == '-' || c == '+') && isDecimal(t))
 }
 
 // isDecimal reports whether s is a plain signed decimal number such as

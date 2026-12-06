@@ -37,7 +37,53 @@ for {
 }
 ```
 
+Or decode straight into structs, with validation, in one call:
+
+```go
+type Contact struct {
+	Name  string `csv:"name"  validate:"required,max=100"`
+	Email string `csv:"email" validate:"required,email"`
+	Age   *int   `csv:"age"   validate:"min=0,max=150"`
+	Plan  string `csv:"plan"  validate:"oneof=free pro"`
+}
+
+var contacts []Contact
+err := csv.ReadFile("/srv/uploads", userFilename, &contacts)
+```
+
 Requires Go 1.24 or later (for `os.Root`).
+
+## Why safefile
+
+Each popular Go CSV package covers one piece. safefile covers the whole path
+from a user-supplied file name to typed, validated values, and back out to a
+spreadsheet, with the safe behaviour on by default.
+
+| | `encoding/csv` | gocsv / csvutil | nao1215/csv | samber/go-safe-csv-writer | **safefile** |
+|---|---|---|---|---|---|
+| Same API as the standard library | ✓ | | | ✓ (writer) | ✓ |
+| Structs (`Unmarshal`, `Decode`, `Marshal`) | | ✓ | ✓ | | ✓ |
+| Field validation | | | ✓ (tags) | | ✓ (tags or `Schema`) |
+| Size, row, field and per-record memory limits | | | | | ✓ |
+| Rejects binary and spoofed files | | | | | ✓ |
+| Rejects control and bidi ("Trojan Source") characters | | | | | ✓ |
+| Formula-injection escaping on export | | | | ✓ | ✓ |
+| Catches formulas hidden after `;` and other separators | | | | ✓ | ✓ |
+| Path-traversal-safe open (`os.Root`) | | | | | ✓ |
+
+Based on each project's documentation as of December 2026.
+
+- **Familiar API.** `csv.NewReader`, `Read`, `ReadAll`, `NewWriter`, `Write`
+  and `Flush` match `encoding/csv`. `Unmarshal`, `NewDecoder`/`Decode`,
+  `Marshal`, `NewEncoder`/`Encode` and `DisallowUnknownFields` match
+  `encoding/json`. The `validate` tag uses go-playground/validator's syntax.
+- **Fails closed.** Limits are on unless you turn them off. An unknown
+  `validate` rule is an error, not a silently skipped check. Going past a
+  limit is an error, not a silent truncation.
+- **Fixes [golang/go#20169](https://github.com/golang/go/issues/20169).**
+  `encoding/csv` holds a whole field in memory, so one unterminated quote can
+  exhaust memory. `MaxRecordBytes` stops reading as soon as one record passes
+  the limit.
 
 ## What it protects against
 
@@ -45,11 +91,12 @@ Requires Go 1.24 or later (for `os.Root`).
 |---|---|---|
 | Path traversal (`../`, absolute paths, symlinks out) | `safefile.Open` | Resolves the name inside a directory with `os.Root`; refuses non-regular files (FIFOs, devices, directories) |
 | Huge files | `csv.Reader` | `MaxBytes` (50 MiB default). Overflow is an **error**, not a silent truncation as with `io.LimitReader` |
+| One huge or unterminated field | `csv.Reader` | `MaxRecordBytes` (1 MiB) is enforced while reading, before the record is built |
 | Row / column bombs | `csv.Reader` | `MaxRecords` (1M), `MaxFields` (1000), `MaxFieldBytes` (64 KiB) |
 | File-type spoofing (`.exe`, `.xlsx`, `.pdf`, HTML renamed `.csv`) | `csv.Reader` | Sniffs magic bytes, rejects NUL bytes and invalid UTF-8 (`ErrBinary`, `ErrInvalidUTF8`) |
 | Bad or hostile values (wrong type, too long, escape sequences, bidi tricks) | `csv.Reader.Schema` | Checks every field: type, required, length, allowed values, pattern, custom func; rejects control and bidi characters in text |
 | Ragged or malformed rows | `csv.Reader` | Strict quoting and a consistent field count (the `encoding/csv` defaults); never returns a partial record |
-| Formula injection in exported CSV | `csv.Writer` | Prefixes cells starting with `= + - @ \t \r \n` (and full-width forms) with `'`. Plain numbers like `-12.5` are left alone |
+| Formula injection in exported CSV | `csv.Writer`, `csv.Encoder` | Prefixes cells starting with `= + - @ \t \r \n` (and full-width forms) with `'`, or a tab with `Escape: csv.EscapeTab`. Also escapes formulas after an inner `, ; "` or line break, which a spreadsheet using another separator would split into a new cell (`John;=cmd` → `John;'=cmd`). Plain numbers like `-12.5` are left alone |
 
 For each limit, `0` means the default and a negative value means no limit.
 Stream-level errors (size, row count, binary data, I/O) are sticky, so a
@@ -57,9 +104,53 @@ caller that ignores one cannot then get `io.EOF` and treat a cut-off file as
 complete. Per-row errors (`*csv.ParseError`) leave the reader usable, as in
 `encoding/csv`.
 
+## Structs
+
+```go
+// All at once: all or nothing, the slice is untouched on error.
+var contacts []Contact
+err := csv.Unmarshal(data, &contacts)
+
+// Streaming: skip bad rows and keep going.
+dec := csv.NewDecoder(f)
+dec.MaxBytes = 10 << 20 // limits and format come from the embedded Reader
+for {
+	var c Contact
+	err := dec.Decode(&c)
+	if err == io.EOF {
+		break
+	}
+	var fe *csv.FieldError
+	if errors.As(err, &fe) {
+		log.Printf("skipping: %v", err) // line, column and column name; never the value
+		continue
+	}
+	if err != nil {
+		return err
+	}
+	// use c
+}
+
+// Export: header row first, formulas escaped.
+b, err := csv.Marshal(contacts)
+```
+
+- Columns match fields by `csv` tag or field name, case-insensitively and in
+  any order. `csv:"-"` skips a field. Extra columns are ignored unless you
+  call `dec.DisallowUnknownFields()`. A required field's column must be in
+  the header.
+- Field types: `string`, `bool`, integers, floats, `time.Time`, anything
+  implementing `encoding.TextUnmarshaler` (`netip.Addr`, your own types), and
+  pointers to these. An empty cell leaves the zero value, or `nil`.
+- `validate` rules: `required`, `min`, `max`, `len` (characters for text,
+  value for numbers), `oneof`, `email`, `allowcontrol`.
+- `time.Time` takes RFC 3339 or `2006-01-02`, or set `layout:"..."`.
+- A struct with a `Validate() error` method has it called after each row,
+  for checks across fields.
+
 ## Schema validation
 
-Set `Schema` to check every field before your code sees it:
+Without structs, set `Schema` on a `Reader` to check every field:
 
 ```go
 r := csv.NewReader(f)
