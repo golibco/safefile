@@ -52,7 +52,7 @@ func ReadFile(dir, name string, v any) error {
 //	Plan   string    `csv:"plan" validate:"oneof=free pro"`
 //	Joined time.Time `csv:"joined" layout:"2006-01-02"`
 //
-// The validate tag uses go-playground/validator's syntax for these rules:
+// The validate tag takes comma-separated rules:
 // required, min, max and len (length in characters for text, value for
 // numbers), oneof (space-separated) and email. An unknown rule is an
 // error, so a typo cannot silently skip a check. allowcontrol lets a text

@@ -53,37 +53,35 @@ err := csv.ReadFile("/srv/uploads", userFilename, &contacts)
 
 Requires Go 1.24 or later (for `os.Root`).
 
-## Why safefile
+## What safefile offers
 
-Each popular Go CSV package covers one piece. safefile covers the whole path
-from a user-supplied file name to typed, validated values, and back out to a
-spreadsheet, with the safe behaviour on by default.
+One package covers the whole path from a user-supplied file name to typed,
+validated values, and back out to a spreadsheet, with the safe behaviour on
+by default.
 
-| | `encoding/csv` | gocsv / csvutil | nao1215/csv | samber/go-safe-csv-writer | **safefile** |
-|---|---|---|---|---|---|
-| Same API as the standard library | ✓ | | | ✓ (writer) | ✓ |
-| Structs (`Unmarshal`, `Decode`, `Marshal`) | | ✓ | ✓ | | ✓ |
-| Field validation | | | ✓ (tags) | | ✓ (tags or `Schema`) |
-| Size, row, field and per-record memory limits | | | | | ✓ |
-| Rejects binary and spoofed files | | | | | ✓ |
-| Rejects control and bidi ("Trojan Source") characters | | | | | ✓ |
-| Formula-injection escaping on export | | | | ✓ | ✓ |
-| Catches formulas hidden after `;` and other separators | | | | ✓ | ✓ |
-| Path-traversal-safe open (`os.Root`) | | | | | ✓ |
-
-Based on each project's documentation as of December 2026.
-
+- **Safe file opening.** `safefile.Open` and `csv.ReadFile` keep file names
+  inside a base directory using `os.Root`.
+- **Limits on by default.** Total size, rows, fields per row, field length,
+  and memory per record.
+- **Spoofed and binary files rejected.** An `.exe`, `.xlsx`, `.pdf` or HTML
+  file renamed to `.csv` fails before parsing; so do NUL bytes and invalid
+  UTF-8.
+- **Validation.** Per-column rules with a `validate` struct tag or a
+  `Schema`: type, required, length, range, allowed values, pattern, email,
+  custom checks. Control and bidi ("Trojan Source") characters are rejected.
+- **Structs.** Decode rows into typed structs and encode them back.
+- **Safe export.** Cells a spreadsheet would run as a formula are escaped,
+  including formulas hidden after `;` or another separator inside a cell.
 - **Familiar API.** `csv.NewReader`, `Read`, `ReadAll`, `NewWriter`, `Write`
   and `Flush` match `encoding/csv`. `Unmarshal`, `NewDecoder`/`Decode`,
   `Marshal`, `NewEncoder`/`Encode` and `DisallowUnknownFields` match
-  `encoding/json`. The `validate` tag uses go-playground/validator's syntax.
-- **Fails closed.** Limits are on unless you turn them off. An unknown
-  `validate` rule is an error, not a silently skipped check. Going past a
-  limit is an error, not a silent truncation.
-- **Fixes [golang/go#20169](https://github.com/golang/go/issues/20169).**
-  `encoding/csv` holds a whole field in memory, so one unterminated quote can
-  exhaust memory. `MaxRecordBytes` stops reading as soon as one record passes
-  the limit.
+  `encoding/json`.
+- **Fails closed.** An unknown `validate` rule is an error, not a silently
+  skipped check. Going past a limit is an error, not a silent truncation.
+- **Bounded memory per record.** `encoding/csv` holds a whole field in
+  memory, so one unterminated quote can exhaust memory
+  ([golang/go#20169](https://github.com/golang/go/issues/20169)).
+  `MaxRecordBytes` stops reading as soon as one record passes the limit.
 
 ## What it protects against
 

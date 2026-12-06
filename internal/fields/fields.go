@@ -62,8 +62,8 @@ type Field struct {
 	Rules  Rules
 }
 
-// Rules come from the validate tag. The syntax follows
-// github.com/go-playground/validator: "required,min=1,max=100,oneof=a b".
+// Rules come from the validate tag: comma-separated rules, with values
+// after "=", for example "required,min=1,max=100,oneof=a b".
 type Rules struct {
 	Required     bool
 	min, max     float64
