@@ -5,8 +5,8 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/golibco/safefile)](https://goreportcard.com/report/github.com/golibco/safefile)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Safe CSV and Excel (.xlsx) reading for Go, with the same API as the standard
-library. Limits, validation and file checks are on by default.
+Safe CSV and Excel (.xlsx) reading and writing for Go, with the same API as
+the standard library. Limits, validation and file checks are on by default.
 
 ```sh
 go get github.com/golibco/safefile
@@ -49,7 +49,8 @@ for {
 And export safely:
 
 ```go
-b, err := csv.Marshal(contacts) // cells like =HYPERLINK(...) are escaped
+b, err := xlsx.Marshal(contacts) // text cells: =HYPERLINK(...) is shown, never run
+b, err := csv.Marshal(contacts)  // or CSV, with formula-like cells escaped
 ```
 
 ## What you get
@@ -60,7 +61,7 @@ b, err := csv.Marshal(contacts) // cells like =HYPERLINK(...) are escaped
 | Huge input | Limits on total size, rows, fields, field length and memory per record, enforced while reading. Going past one is an error, never a silent truncation |
 | Spoofed files | Binary data, NUL bytes and invalid UTF-8 are refused; an `.exe` or `.pdf` renamed `.csv` fails fast |
 | Bad values | `validate` tags or a `Schema`: type, required, length, range, allowed values, pattern, email, custom checks. Control and bidi ("Trojan Source") characters are refused |
-| Formula injection on export | Cells starting with `= + - @`, tab or line breaks are escaped, including after an inner `;` or `,` |
+| Formula injection on export | .xlsx: every string is a text cell, never a formula, stored exactly as given. CSV: cells starting with `= + - @`, tab or line breaks are escaped, including after an inner `;` or `,` |
 | Zip bombs (.xlsx) | Decompressed size is counted while reading, never taken from the zip headers |
 | Zip and XML tricks (.xlsx) | Duplicate entries, links outside the file and DTDs are refused |
 | Macros (.xlsx) | Macro-enabled workbooks are refused unless `AllowMacros` |
@@ -74,7 +75,7 @@ Formulas are never evaluated and nothing is written to disk.
 |---|---|---|
 | Rows | `NewReader`, `Read`, `ReadAll`, `FieldPos` | same, plus `Sheets` and `Sheet` |
 | Structs | `Unmarshal`, `NewDecoder`/`Decode`, `ReadFile` | same |
-| Export | `NewWriter`, `Marshal`, `NewEncoder`/`Encode` | |
+| Export | `NewWriter`, `Marshal`, `NewEncoder`/`Encode` | same, plus `Close` |
 | Checks | `Schema`, `validate` tags | same |
 
 Struct fields match columns by `csv` tag or name, in any order. Supported

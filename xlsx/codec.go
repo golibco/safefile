@@ -2,7 +2,10 @@ package xlsx
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
+	"reflect"
 
 	"github.com/golibco/safefile"
 	"github.com/golibco/safefile/internal/decode"
@@ -94,3 +97,110 @@ func (d *Decoder) Decode(v any) error {
 }
 
 func (d *Decoder) decodeAll(v any) error { return decode.All(v, d.Decode) }
+
+// Marshal returns an .xlsx workbook holding v, a slice of structs (or of
+// struct pointers), with a header row, like [encoding/json.Marshal]. Fields
+// map to columns as for [Decoder]. Strings are text cells and never
+// formulas; numbers, booleans and times are typed cells. See [Encoder].
+func Marshal(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := NewEncoder(&buf)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// An Encoder writes structs as rows of a workbook, with a header row
+// first. The embedded [Writer] sets the sheet name; call Close when done.
+//
+// Cells are typed: strings and encoding.TextMarshaler values are text,
+// never formulas; integers and floats are numbers (integers beyond 2^53,
+// which Excel would round, are text); bools are TRUE/FALSE; time.Time is a
+// date, or a date and time, as shown on a wall clock in the time's own
+// location. A nil pointer or zero time leaves the cell empty.
+type Encoder struct {
+	*Writer
+	dec *decode.Struct
+}
+
+// NewEncoder returns an Encoder that writes a workbook to w.
+func NewEncoder(w io.Writer) *Encoder {
+	return &Encoder{Writer: NewWriter(w)}
+}
+
+// Encode writes v, a struct, a pointer to a struct, or a slice of either.
+// The first call writes the header row. Every struct must be of the same
+// type.
+func (e *Encoder) Encode(v any) error {
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		for i := range rv.Len() {
+			if err := e.encode(rv.Index(i)); err != nil {
+				return err
+			}
+		}
+		if rv.Len() == 0 {
+			return e.header(reflect.New(elemStruct(rv.Type())).Interface())
+		}
+		return nil
+	}
+	return e.encode(rv)
+}
+
+func elemStruct(t reflect.Type) reflect.Type {
+	t = t.Elem()
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
+
+func (e *Encoder) encode(rv reflect.Value) error {
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return errors.New("xlsx: Encode of a nil pointer")
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return fmt.Errorf("xlsx: Encode needs a struct, got %v", rv.Type())
+	}
+	ptr := reflect.New(rv.Type())
+	ptr.Elem().Set(rv)
+	if err := e.header(ptr.Interface()); err != nil {
+		return err
+	}
+	row := make([]any, len(e.dec.Fields))
+	for i := range e.dec.Fields {
+		v, err := e.dec.Fields[i].Value(ptr.Elem())
+		if err != nil {
+			return err
+		}
+		row[i] = v
+	}
+	return e.writeRow(row)
+}
+
+// header checks v's type and writes the header row on first use.
+func (e *Encoder) header(v any) error {
+	if e.dec != nil {
+		return e.dec.Check(v)
+	}
+	if e.Writer.row > 0 {
+		return errors.New("xlsx: Encode after Write")
+	}
+	st, _, err := decode.For(v, false)
+	if err != nil {
+		return err
+	}
+	e.dec = st
+	names := make([]string, len(st.Fields))
+	for i, f := range st.Fields {
+		names[i] = f.Name
+	}
+	return e.Write(names)
+}

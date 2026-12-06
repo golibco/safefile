@@ -1,5 +1,5 @@
-// Package xlsx reads Excel workbooks (.xlsx) safely, with the same API as
-// the csv package in this module.
+// Package xlsx reads and writes Excel workbooks (.xlsx) safely, with the
+// same API as the csv package in this module.
 //
 //	import "github.com/golibco/safefile/xlsx"
 //
@@ -18,6 +18,11 @@
 //
 // For structs, [Unmarshal], [Decoder] and [ReadFile] work as in the csv
 // package, with the same csv and validate tags.
+//
+// To export, [Writer], [Marshal] and [Encoder] write every string as a
+// text cell, never a formula, so a value like =HYPERLINK("http://evil") is
+// shown and never runs; nothing needs escaping. The Encoder writes numbers,
+// booleans and dates as typed cells.
 //
 // The Reader adds, by default:
 //   - caps on input size and on decompressed size, enforced while reading,
