@@ -13,9 +13,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # flakegate builds itself and needs a newer Go than this module's
-      # minimum, so install the latest stable release here.
       - uses: actions/setup-go@v7
         with:
-          go-version: stable
-      - uses: golibco/flakegate@v0.1.1
+          go-version-file: go.mod
+      - uses: golibco/flakegate@v0.2.0
