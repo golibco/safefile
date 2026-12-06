@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/golibco/safefile"
+	"github.com/golibco/safefile/internal/decode"
 	"github.com/golibco/safefile/internal/fields"
 )
 
@@ -72,8 +73,7 @@ func ReadFile(dir, name string, v any) error {
 type Decoder struct {
 	*Reader
 	disallowUnknown bool
-	typ             reflect.Type
-	fields          []fields.Field
+	dec             *decode.Struct
 }
 
 // NewDecoder returns a Decoder that reads from r.
@@ -87,10 +87,10 @@ func (d *Decoder) DisallowUnknownFields() { d.disallowUnknown = true }
 
 // Header returns the header row, once the first Decode has read it.
 func (d *Decoder) Header() []string {
-	if d.schema == nil || d.schema.header {
+	if d.st == nil || d.st.Header {
 		return nil
 	}
-	return d.schema.names
+	return d.st.Names
 }
 
 // Decode reads the next record into v, which must be a pointer to a
@@ -100,95 +100,33 @@ func (d *Decoder) Header() []string {
 // A record that fails a check returns a [*ParseError] wrapping a
 // [*FieldError] and leaves the Decoder usable, so the caller may skip it.
 func (d *Decoder) Decode(v any) error {
-	rv := reflect.ValueOf(v)
-	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
-		return fmt.Errorf("csv: Decode needs a non-nil pointer to a struct, got %T", v)
-	}
-	if err := d.setType(rv.Elem().Type()); err != nil {
+	if d.dec == nil {
+		if d.Reader.u != nil {
+			return decode.ErrAfterRead
+		}
+		st, s, err := decode.For(v, d.disallowUnknown)
+		if err != nil {
+			return err
+		}
+		d.Reader.Schema, d.dec = s, st
+	} else if err := d.dec.Check(v); err != nil {
 		return err
 	}
 	rec, err := d.Reader.Read()
 	if err != nil {
 		return err
 	}
-	sv := rv.Elem()
-	sv.SetZero()
-	for i := range d.fields {
-		f := &d.fields[i]
-		if err := f.Set(sv, rec[i]); err != nil {
-			line, col := d.FieldPos(i)
-			start, _ := d.FieldPos(0)
-			return &ParseError{StartLine: start, Line: line, Column: col, Err: &FieldError{Column: f.Name, Err: err}}
+	return d.dec.Fill(v, rec, func(i int, err error) error {
+		start, _ := d.FieldPos(0)
+		line, col := start, 1
+		if i >= 0 {
+			line, col = d.FieldPos(i)
 		}
-	}
-	if val, ok := v.(interface{ Validate() error }); ok {
-		if err := val.Validate(); err != nil {
-			start, _ := d.FieldPos(0)
-			return &ParseError{StartLine: start, Line: start, Column: 1, Err: err}
-		}
-	}
-	return nil
+		return &ParseError{StartLine: start, Line: line, Column: col, Err: err}
+	})
 }
 
-func (d *Decoder) setType(t reflect.Type) error {
-	if d.typ != nil {
-		if t != d.typ {
-			return fmt.Errorf("csv: Decode into %v after %v", t, d.typ)
-		}
-		return nil
-	}
-	if d.Reader.u != nil {
-		return errors.New("csv: Decode after Read")
-	}
-	fs, err := fields.Of(t)
-	if err != nil {
-		return err
-	}
-	cols := make([]Column, len(fs))
-	for i, f := range fs {
-		cols[i] = Column{
-			Name:         f.Name,
-			Optional:     !f.Rules.Required,
-			AllowControl: f.Rules.AllowControl,
-		}
-	}
-	d.Reader.Schema = &Schema{Columns: cols, Header: true, AllowExtraColumns: !d.disallowUnknown}
-	d.typ, d.fields = t, fs
-	return nil
-}
-
-func (d *Decoder) decodeAll(v any) error {
-	rv := reflect.ValueOf(v)
-	if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Slice {
-		return fmt.Errorf("csv: need a non-nil pointer to a slice, got %T", v)
-	}
-	st := rv.Elem().Type().Elem()
-	isPtr := st.Kind() == reflect.Pointer
-	if isPtr {
-		st = st.Elem()
-	}
-	if st.Kind() != reflect.Struct {
-		return fmt.Errorf("csv: need a slice of structs, got %T", v)
-	}
-	out := reflect.MakeSlice(rv.Elem().Type(), 0, 0)
-	for {
-		p := reflect.New(st)
-		err := d.Decode(p.Interface())
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if isPtr {
-			out = reflect.Append(out, p)
-		} else {
-			out = reflect.Append(out, p.Elem())
-		}
-	}
-	rv.Elem().Set(out)
-	return nil
-}
+func (d *Decoder) decodeAll(v any) error { return decode.All(v, d.Decode) }
 
 // Marshal returns the CSV encoding of v, a slice of structs (or of struct
 // pointers), with a header row, like [encoding/json.Marshal]. Cells are

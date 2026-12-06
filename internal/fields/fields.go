@@ -292,7 +292,7 @@ func typeErr(f *Field) error {
 	case kTime:
 		layout := f.layout
 		if layout == "" {
-			layout = "RFC 3339 or " + time.DateOnly
+			layout = "RFC 3339, 2006-01-02 or 2006-01-02 15:04:05"
 		}
 		return fmt.Errorf("%w: want a time (%s)", ErrType, layout)
 	}
@@ -328,16 +328,24 @@ func (r *Rules) check(s string, num float64, k kind) error {
 	return nil
 }
 
-// parseTime parses s with layout, or, when layout is empty, as RFC 3339 or
-// a plain date.
+// timeLayouts are tried in order when a field has no layout tag. The last
+// three are what spreadsheet dates and times read as.
+var timeLayouts = []string{time.RFC3339Nano, time.DateOnly, time.DateTime, "2006-01-02T15:04:05", time.TimeOnly}
+
+// parseTime parses s with layout, or, when layout is empty, with each of
+// timeLayouts.
 func parseTime(s, layout string) (time.Time, error) {
 	if layout != "" {
 		return time.Parse(layout, s)
 	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, nil
+	var err error
+	for _, l := range timeLayouts {
+		var t time.Time
+		if t, err = time.Parse(l, s); err == nil {
+			return t, nil
+		}
 	}
-	return time.Parse(time.DateOnly, s)
+	return time.Time{}, err
 }
 
 // Format converts the field of struct v to text. A nil pointer or a zero

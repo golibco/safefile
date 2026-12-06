@@ -45,6 +45,7 @@ import (
 	"io"
 
 	"github.com/golibco/safefile/internal/limit"
+	"github.com/golibco/safefile/internal/schema"
 	"github.com/golibco/safefile/internal/sniff"
 )
 
@@ -126,7 +127,7 @@ type Reader struct {
 	records int
 	skipped int64 // bytes of byte order mark skipped
 	err     error // sticky error
-	schema  *schemaState
+	st      *schema.State
 	lr      *limit.Reader
 }
 
@@ -162,11 +163,11 @@ func (r *Reader) FieldPos(field int) (line, column int) {
 	if r.u == nil {
 		panic("out of range index passed to FieldPos")
 	}
-	if r.schema != nil && r.schema.order != nil {
-		if field < 0 || field >= len(r.schema.order) {
+	if r.st != nil && r.st.Order != nil {
+		if field < 0 || field >= len(r.st.Order) {
 			panic("out of range index passed to FieldPos")
 		}
-		field = r.schema.order[field]
+		field = r.st.Order[field]
 		if field < 0 { // optional column absent from the header
 			line, _ := r.u.FieldPos(0)
 			return line, 0
@@ -220,15 +221,15 @@ func (r *Reader) read(reuse bool) ([]string, error) {
 		}
 		return nil, err
 	}
-	if st := r.schema; st != nil {
-		if st.header {
-			if err := st.readHeader(rec); err != nil {
+	if st := r.st; st != nil {
+		if st.Header {
+			if err := st.ReadHeader(rec); err != nil {
 				r.err = err
 				return nil, err
 			}
 			return r.read(reuse)
 		}
-		out, bad, err := st.apply(rec, reuse)
+		out, bad, err := st.Apply(rec, reuse)
 		if err != nil {
 			start, _ := r.u.FieldPos(0)
 			line, col := start, 1
@@ -262,11 +263,11 @@ func (r *Reader) init() error {
 	}
 	r.u = csv.NewReader(br)
 	if r.Schema != nil {
-		st, err := newSchemaState(r.Schema)
+		st, err := schema.NewState(r.Schema)
 		if err != nil {
 			return err
 		}
-		r.schema = st
+		r.st = st
 		if r.FieldsPerRecord == 0 {
 			r.FieldsPerRecord = -1 // the schema checks the field count
 		}
