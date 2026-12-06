@@ -393,3 +393,37 @@ func (f *Field) Format(v reflect.Value) (string, error) {
 	}
 	return "", nil
 }
+
+// Value returns the field of struct v as a typed value for formats with
+// typed cells: nil (a nil pointer or zero time.Time), string, bool, int64,
+// uint64, float64 or time.Time. Text types (encoding.TextMarshaler) give
+// their text as a string.
+func (f *Field) Value(v reflect.Value) (any, error) {
+	fv := v.FieldByIndex(f.index)
+	if f.ptr {
+		if fv.IsNil() {
+			return nil, nil
+		}
+		fv = fv.Elem()
+	}
+	switch f.kind {
+	case kString:
+		return fv.String(), nil
+	case kBool:
+		return fv.Bool(), nil
+	case kInt:
+		return fv.Int(), nil
+	case kUint:
+		return fv.Uint(), nil
+	case kFloat:
+		return fv.Float(), nil
+	case kTime:
+		t := fv.Interface().(time.Time)
+		if t.IsZero() {
+			return nil, nil
+		}
+		return t, nil
+	}
+	s, err := f.Format(v)
+	return s, err
+}
