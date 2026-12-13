@@ -16,4 +16,4 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: golibco/flakegate@v0.2.0
+      - uses: golibco/flakegate@v0.5.0
